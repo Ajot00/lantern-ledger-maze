@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lantern Ledger — 8 vault mazes, one draining lantern</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <header id="hud">
+    <div id="title-block">
+      <h1>LANTERN LEDGER</h1>
+      <p id="mission-line">MISSION 1/8 · First Light</p>
+    </div>
+    <div class="hud-stat"><span class="hud-label">TIME</span><span class="hud-value" id="hud-time">0:00</span></div>
+    <div class="hud-stat"><span class="hud-label">STEPS</span><span class="hud-value" id="hud-steps">0</span></div>
+    <div class="hud-stat" id="oil-stat">
+      <span class="hud-label">OIL</span>
+      <span class="hud-value" id="hud-oil">100%</span>
+      <span id="oil-bar"><span id="oil-fill"></span></span>
+    </div>
+    <div class="hud-stat"><span class="hud-label">KEYS</span><span class="hud-value" id="hud-keys">0</span></div>
+    <div class="hud-stat"><span class="hud-label">MAP</span><span class="hud-value" id="hud-map">0%</span></div>
+    <div class="hud-stat"><span class="hud-label">STARS</span><span class="hud-value" id="hud-stars">0/24</span></div>
+  </header>
+
+  <main id="stage">
+    <section id="board-wrap">
+      <canvas id="board" width="880" height="572"></canvas>
+      <div id="banner" class="hidden">
+        <p id="banner-kicker">MISSION 1 OF 8</p>
+        <h2 id="banner-title">First Light</h2>
+        <p id="banner-twist"></p>
+      </div>
+      <div id="toast" class="hidden"></div>
+      <div id="overlay" class="hidden">
+        <div id="overlay-card">
+          <p id="overlay-kicker">VAULT CLEARED</p>
+          <h2 id="overlay-title">The gate closes behind you</h2>
+          <p id="overlay-stars"></p>
+          <table id="overlay-table"></table>
+          <div id="overlay-buttons">
+            <button id="btn-next" type="button">Next mission</button>
+            <button id="btn-replay" type="button">Replay</button>
+          </div>
+        </div>
+      </div>
+      <div id="bigmap" class="hidden">
+        <canvas id="bigmap-canvas" width="780" height="540"></canvas>
+        <p id="bigmap-caption">Parchment map — explored corridors ink themselves. Press M to close.</p>
+      </div>
+    </section>
+
+    <aside id="side">
+      <div id="minimap-card">
+        <p class="side-label">PARCHMENT MAP · fills as you explore</p>
+        <canvas id="minimap" width="292" height="168"></canvas>
+      </div>
+      <div id="objective-card">
+        <p class="side-label">OBJECTIVE</p>
+        <p id="objective">Reach the gold EXIT gate before the oil runs out.</p>
+        <p id="twist"></p>
+      </div>
+      <div id="legend-card">
+        <p class="side-label">LEDGER KEY</p>
+        <ul id="legend">
+          <li><span class="dot dot-courier"></span>Courier + lantern</li>
+          <li><span class="dot dot-sentry"></span>Sentry: −25% oil</li>
+          <li><span class="dot dot-exit"></span>Gold exit gate</li>
+          <li><span class="dot dot-key"></span>Brass key / gate</li>
+          <li><span class="dot dot-flask"></span>Oil flask +28%</li>
+          <li><span class="dot dot-chalk"></span>Chalk mark</li>
+        </ul>
+      </div>
+      <div id="controls-card">
+        <p class="side-label">CONTROLS</p>
+        <p class="controls">
+          <b>WASD / arrows</b> move<br>
+          <b>Space</b> compass pulse (4% oil)<br>
+          <b>Click</b> walk explored corridors<br>
+          <b>Shift+click</b> chalk mark (<span id="chalk-left">4</span> left)<br>
+          <b>M</b> big map · <b>R</b> restart · <b>P</b> pause
+        </p>
+      </div>
+    </aside>
+  </main>
+
+  <nav id="mission-strip" aria-label="Missions"></nav>
+  <footer id="foot">
+    Carry the last lit lantern through 8 numbered vault-mazes of the flooded
+    archive. Wrong turns cost light. The map remembers where you have been.
+  </footer>
+</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
