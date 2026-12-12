@@ -14,7 +14,11 @@
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
+// LANTERN LEDGER — a courier crosses eight sealed vault labyrinths after dark,
+// and every step burns a little more of the lamp he carries. Reach the ledger
+// desk before the flame gutters out, or the vault keeps both of you.
 import { join } from 'node:path';
+console.log('[lantern-ledger] lighting the courier lamp, vault run starting');
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
