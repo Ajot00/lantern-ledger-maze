@@ -1,43 +1,81 @@
-// save.js — ledger of finished vaults: stars and best runs per mission,
-// kept in localStorage so the mission strip remembers what you have lit.
+// save.js — localStorage progress: stars and best runs per vault.
+// The ledger remembers even when the lantern does not. Everything is
+// defensive: private-mode browsers that refuse storage simply play
+// without a memory instead of breaking.
 
-const STORAGE_KEY = 'lantern-ledger-save-v1';
+(function (root) {
+  'use strict';
 
-export function loadSave() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { missions: {} };
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || !parsed.missions) {
-      return { missions: {} };
+  var KEY = 'lantern-ledger-v1';
+  var memory = null;
+
+  function blank() {
+    return { stars: {}, bestTime: {}, bestSteps: {}, lastMission: 1 };
+  }
+
+  function load() {
+    if (memory) return memory;
+    try {
+      var raw = root.localStorage && root.localStorage.getItem(KEY);
+      memory = raw ? Object.assign(blank(), JSON.parse(raw)) : blank();
+    } catch (err) {
+      memory = blank();
     }
-    return parsed;
-  } catch {
-    return { missions: {} };
+    return memory;
   }
-}
 
-export function recordWin(save, missionId, result, stars) {
-  const prev = save.missions[missionId] || {};
-  save.missions[missionId] = {
-    stars: Math.max(prev.stars || 0, stars),
-    bestTime: prev.bestTime == null ? result.time : Math.min(prev.bestTime, result.time),
-    bestSteps: prev.bestSteps == null ? result.steps : Math.min(prev.bestSteps, result.steps),
-    wins: (prev.wins || 0) + 1,
+  function persist() {
+    try {
+      if (root.localStorage) root.localStorage.setItem(KEY, JSON.stringify(memory));
+    } catch (err) {
+      // Storage refused: keep playing from the in-memory copy.
+    }
+  }
+
+  function starsFor(n) {
+    return load().stars[n] || 0;
+  }
+
+  function totalStars() {
+    var stars = load().stars, total = 0;
+    Object.keys(stars).forEach(function (n) { total += stars[n]; });
+    return total;
+  }
+
+  // Record a cleared vault. Only improvements are kept: the ledger
+  // never lets a worse run erase a better one.
+  function recordWin(n, result) {
+    var data = load();
+    var improved = false;
+    if (result.stars > (data.stars[n] || 0)) {
+      data.stars[n] = result.stars;
+      improved = true;
+    }
+    if (data.bestTime[n] === undefined || result.time < data.bestTime[n]) {
+      data.bestTime[n] = result.time;
+      improved = true;
+    }
+    if (data.bestSteps[n] === undefined || result.steps < data.bestSteps[n]) {
+      data.bestSteps[n] = result.steps;
+      improved = true;
+    }
+    data.lastMission = n;
+    persist();
+    return improved;
+  }
+
+  function best(n) {
+    var data = load();
+    if (data.bestTime[n] === undefined) return null;
+    return { time: data.bestTime[n], steps: data.bestSteps[n], stars: data.stars[n] || 0 };
+  }
+
+  root.LL = root.LL || {};
+  root.LL.Save = {
+    load: load,
+    starsFor: starsFor,
+    totalStars: totalStars,
+    recordWin: recordWin,
+    best: best,
   };
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(save));
-  } catch {
-    // Private mode or a full store: the run still counts on screen.
-  }
-  return save.missions[missionId];
-}
-
-export function starsOf(save, missionId) {
-  const entry = save.missions[missionId];
-  return entry ? entry.stars || 0 : 0;
-}
-
-export function totalStars(save) {
-  return Object.values(save.missions).reduce((sum, m) => sum + (m.stars || 0), 0);
-}
+})(typeof window !== 'undefined' ? window : globalThis);

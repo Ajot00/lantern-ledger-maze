@@ -1,135 +1,172 @@
-// player.js — the night courier: smooth tile-to-tile glide that answers
-// the instant a key is pressed, a trail of visited tiles (used for the
-// sentry knockback), chalk marks, and click-to-walk along explored
-// corridors. Flooded tiles slow the glide to a wade.
+// player.js — the night courier: glide movement, collision, chalk.
+//
+// Movement answers at once: a key press starts the glide into the next
+// tile immediately, a held key chains tile to tile, and a tap still
+// completes the full tile (so careful players can inch junction to
+// junction). Walls thud, locked gates rattle, a brass key turns in the
+// lock as you step through. Floodwater slows the glide while the oil
+// keeps draining — that is the flooded floor's whole argument.
+//
+// The module reports what happened through game.events ('step',
+// 'thud', 'gate-locked', 'gate-open', 'arrived') and lets main.js own
+// scoring, pickups and sound.
 
-import { TILE, tileAt, bfsPath, key } from './maze-gen.js';
+(function (root) {
+  'use strict';
 
-export const SPEED = 6.2; // tiles per second on dry stone
-export const FLOOD_SPEED = 3.4;
+  var STEP_SECONDS = 0.16;    // one dry tile
+  var FLOOD_SECONDS = 0.32;   // one flooded tile: slow wading
+  var KNOCK_SECONDS = 0.26;   // sentry knockback slide
 
-export class Player {
-  constructor(maze) {
-    this.tile = { ...maze.start };
-    this.pos = { x: maze.start.x, y: maze.start.y }; // float, tile units
-    this.from = { ...maze.start };
-    this.to = null; // tile being glided into
-    this.progress = 0;
-    this.facing = { x: 1, y: 0 };
-    this.trail = [{ ...maze.start }];
-    this.autoPath = [];
-    this.bumpCooldown = 0;
-    this.moving = false;
-  }
-
-  get x() { return this.pos.x; }
-  get y() { return this.pos.y; }
-
-  speedOn(maze) {
-    return tileAt(maze, this.tile.x, this.tile.y) === TILE.FLOODED
-      ? FLOOD_SPEED
-      : SPEED;
-  }
-
-  // Try to start gliding into the neighbouring tile. Returns 'move',
-  // 'gate' (locked, needs a key), 'wall', or 'busy'.
-  tryStep(maze, dir, keysHeld) {
-    if (this.to) return 'busy';
-    const nx = this.tile.x + dir.x;
-    const ny = this.tile.y + dir.y;
-    const t = tileAt(maze, nx, ny);
-    this.facing = { ...dir };
-    if (t === TILE.WALL) return 'wall';
-    if (t === TILE.GATE && keysHeld <= 0) return 'gate';
-    this.from = { ...this.tile };
-    this.to = { x: nx, y: ny };
-    this.progress = 0;
-    return 'move';
-  }
-
-  // Advance the glide. Calls onArrive(tile) when a new tile is entered.
-  update(dt, maze, heldDir, keysHeld, hooks) {
-    this.bumpCooldown = Math.max(0, this.bumpCooldown - dt);
-    if (!this.to) {
-      let dir = heldDir;
-      if (!dir && this.autoPath.length) {
-        const next = this.autoPath[0];
-        dir = { x: Math.sign(next.x - this.tile.x), y: Math.sign(next.y - this.tile.y) };
-        if (dir.x === 0 && dir.y === 0) { this.autoPath.shift(); return; }
-      }
-      if (dir) {
-        const result = this.tryStep(maze, dir, keysHeld);
-        if (result === 'wall' || result === 'gate') {
-          this.autoPath = [];
-          if (this.bumpCooldown <= 0) {
-            hooks.onBump(result);
-            this.bumpCooldown = 0.32;
-          }
-        } else if (this.autoPath.length
-          && this.to.x === this.autoPath[0].x && this.to.y === this.autoPath[0].y) {
-          this.autoPath.shift();
-        }
-      }
-    }
-    this.moving = Boolean(this.to);
-    if (!this.to) {
-      this.pos = { ...this.tile };
-      return;
-    }
-    const dist = Math.hypot(this.to.x - this.from.x, this.to.y - this.from.y) || 1;
-    this.progress += (this.speedOn(maze) * dt) / dist;
-    if (this.progress >= 1) {
-      this.tile = { ...this.to };
-      this.pos = { ...this.tile };
-      this.to = null;
-      this.progress = 0;
-      this.trail.push({ ...this.tile });
-      if (this.trail.length > 400) this.trail.shift();
-      hooks.onArrive(this.tile);
-      // Chain straight into the next held step so movement never stutters.
-      this.update(0, maze, heldDir, keysHeld, hooks);
-    } else {
-      this.pos = {
-        x: this.from.x + (this.to.x - this.from.x) * this.progress,
-        y: this.from.y + (this.to.y - this.from.y) * this.progress,
-      };
-    }
-  }
-
-  // Click-to-walk: pathfind through corridors the parchment map has
-  // already inked. The clicked tile itself may be one step into the dark.
-  walkTo(maze, target, explored, keysHeld) {
-    const passable = {
-      W: maze.W, H: maze.H,
-      tiles: maze.tiles.map((t, i) => {
-        const x = i % maze.W, y = Math.floor(i / maze.W);
-        if (t === TILE.WALL) return TILE.WALL;
-        if (x === target.x && y === target.y) return TILE.FLOOR;
-        if (x === this.tile.x && y === this.tile.y) return TILE.FLOOR;
-        if (!explored.has(key(x, y))) return TILE.WALL;
-        return t;
-      }),
+  function create(maze, mission) {
+    return {
+      x: maze.start.x,
+      y: maze.start.y,
+      px: maze.start.x + 0.5,   // smooth position, in tile units
+      py: maze.start.y + 0.5,
+      faceX: 1,
+      faceY: 0,
+      glide: null,              // {fromX, fromY, toX, toY, t, dur}
+      keysHeld: 0,
+      chalkLeft: mission.chalk,
+      marks: new Set(),         // tile indexes with a chalk mark
+      path: [],                 // queued tiles from a click-to-walk
+      invuln: 0,                // seconds of post-catch grace
+      bump: 0,                  // wall-bump squash timer for render
     };
-    const path = bfsPath(passable, this.tile, target, keysHeld > 0);
-    if (!path || path.length < 2) return false;
-    this.autoPath = path.slice(1);
+  }
+
+  function tileAt(maze, x, y) {
+    if (x < 0 || y < 0 || x >= maze.W || y >= maze.H) return root.LL.MazeGen.WALL;
+    return maze.tiles[y * maze.W + x];
+  }
+
+  function passable(maze, x, y) {
+    return tileAt(maze, x, y) !== root.LL.MazeGen.WALL;
+  }
+
+  // Try to start gliding one tile. Returns true if the courier moved.
+  function tryStep(game, dx, dy) {
+    var p = game.player, maze = game.maze;
+    var MG = root.LL.MazeGen;
+    p.faceX = dx; p.faceY = dy;
+    var nx = p.x + dx, ny = p.y + dy;
+    var tile = tileAt(maze, nx, ny);
+
+    if (tile === MG.WALL) {
+      p.bump = 0.18;
+      game.events.push({ type: 'thud', x: nx, y: ny });
+      return false;
+    }
+    if (tile === MG.GATE) {
+      if (p.keysHeld <= 0) {
+        p.bump = 0.18;
+        game.events.push({ type: 'gate-locked', x: nx, y: ny });
+        return false;
+      }
+      // The brass key turns as you step through; the gate stays open.
+      p.keysHeld -= 1;
+      maze.tiles[ny * maze.W + nx] = MG.FLOOR;
+      game.gatesOpen += 1;
+      game.events.push({ type: 'gate-open', x: nx, y: ny });
+    }
+
+    p.glide = {
+      fromX: p.x, fromY: p.y, toX: nx, toY: ny,
+      t: 0, dur: tile === MG.FLOODED ? FLOOD_SECONDS : STEP_SECONDS,
+      flooded: tile === MG.FLOODED,
+    };
+    p.x = nx; p.y = ny;
     return true;
   }
 
-  stopAuto() {
-    this.autoPath = [];
+  // Advance the glide; when idle, follow the click-path or held keys.
+  function update(game, dt, held) {
+    var p = game.player;
+    if (p.invuln > 0) p.invuln = Math.max(0, p.invuln - dt);
+    if (p.bump > 0) p.bump = Math.max(0, p.bump - dt);
+
+    if (p.glide) {
+      var g = p.glide;
+      g.t += dt;
+      var k = Math.min(1, g.t / g.dur);
+      // Ease-out: fast off the mark, gentle into the tile.
+      var e = 1 - (1 - k) * (1 - k);
+      p.px = g.fromX + 0.5 + (g.toX - g.fromX) * e;
+      p.py = g.fromY + 0.5 + (g.toY - g.fromY) * e;
+      if (k >= 1) {
+        p.px = g.toX + 0.5;
+        p.py = g.toY + 0.5;
+        p.glide = null;
+        game.events.push({ type: 'arrived', x: p.x, y: p.y, flooded: g.flooded, knock: !!g.knock });
+      }
+      return;
+    }
+
+    if (p.path.length) {
+      var next = p.path[0];
+      var dx = Math.sign(next.x - p.x), dy = Math.sign(next.y - p.y);
+      if (dx === 0 && dy === 0) { p.path.shift(); return; }
+      if (tryStep(game, dx, dy)) p.path.shift();
+      else p.path = [];
+      return;
+    }
+
+    if (held && (held.dx !== 0 || held.dy !== 0)) {
+      tryStep(game, held.dx, held.dy);
+    }
   }
 
-  // A sentry catch knocks the courier back along their own trail.
-  knockBack(stepsBack) {
-    const idx = Math.max(0, this.trail.length - 1 - stepsBack);
-    const dest = this.trail[idx];
-    this.tile = { ...dest };
-    this.pos = { ...dest };
-    this.from = { ...dest };
-    this.to = null;
-    this.autoPath = [];
-    this.trail = this.trail.slice(0, idx + 1);
-    return dest;
+  // A sentry catch shoves the courier back along open floor, away from
+  // the red eyes, and grants a breath of grace to run.
+  function knockback(game, fromX, fromY) {
+    var p = game.player, maze = game.maze;
+    var dx = Math.sign(p.x - Math.round(fromX));
+    var dy = Math.sign(p.y - Math.round(fromY));
+    if (dx === 0 && dy === 0) dx = -p.faceX;
+    if (Math.abs(p.x - fromX) >= Math.abs(p.y - fromY)) dy = 0; else dx = 0;
+
+    var tx = p.x, ty = p.y;
+    for (var i = 0; i < 2; i++) {
+      var nx = tx + dx, ny = ty + dy;
+      if (!passable(maze, nx, ny)) break;
+      if (tileAt(maze, nx, ny) === root.LL.MazeGen.GATE) break;
+      tx = nx; ty = ny;
+    }
+    p.path = [];
+    p.glide = {
+      fromX: p.px - 0.5, fromY: p.py - 0.5, toX: tx, toY: ty,
+      t: 0, dur: KNOCK_SECONDS, flooded: false, knock: true,
+    };
+    p.x = tx; p.y = ty;
+    p.invuln = 2.0;
   }
-}
+
+  // Chalk: mark a junction you have tried, or wipe your own mark off.
+  // Marks are limited per mission; wiping refunds the chalk.
+  function toggleChalk(game, x, y) {
+    var p = game.player, maze = game.maze;
+    if (!passable(maze, x, y)) return 'wall';
+    var i = y * maze.W + x;
+    if (p.marks.has(i)) {
+      p.marks.delete(i);
+      p.chalkLeft += 1;
+      return 'wiped';
+    }
+    if (p.chalkLeft <= 0) return 'empty';
+    p.marks.add(i);
+    p.chalkLeft -= 1;
+    return 'marked';
+  }
+
+  root.LL = root.LL || {};
+  root.LL.Player = {
+    create: create,
+    update: update,
+    tryStep: tryStep,
+    knockback: knockback,
+    toggleChalk: toggleChalk,
+    tileAt: tileAt,
+    passable: passable,
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

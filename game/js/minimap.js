@@ -1,162 +1,221 @@
-// minimap.js — the parchment map that fills as you go. Explored
-// corridors ink themselves onto cream parchment in sepia; unexplored
-// vault stays blank. The same drawing serves the side-panel minimap
-// and the big M-key overlay, only the scale changes.
+// minimap.js — the ledger map: parchment that inks itself as you walk.
+//
+// Every corridor the lantern light touches is drawn onto the parchment
+// in brown ink; unexplored vault stays blank paper. The small map in
+// the side panel and the big map (M) share one drawing routine, so
+// what you learn at a glance is exactly what you study up close:
+// chalk marks, brass keys, locked gates and the golden exit appear
+// once their tiles have been inked — the map remembers, it does not
+// cheat.
 
-import { TILE, tileAt, key } from './maze-gen.js';
+(function (root) {
+  'use strict';
 
-const PARCHMENT = '#e9d9ae';
-const PARCHMENT_EDGE = '#c9b183';
-const INK_WALL = '#5a4632';
-const INK_FLOOR = '#f4ead0';
-const INK_FLOODED = '#9fc4c9';
+  var INK_RADIUS = 4.1;   // tiles of lantern light that ink the parchment
 
-export function exploredPercent(state) {
-  const { maze, explored } = state;
-  let seen = 0;
-  for (const k of explored) {
-    const [x, y] = k.split(',').map(Number);
-    if (tileAt(maze, x, y) !== TILE.WALL) seen++;
+  function create() {
+    return { explored: new Set(), inkedFloor: 0 };
   }
-  return Math.min(100, Math.round((seen / maze.floorCount) * 100));
-}
 
-// Reveal tiles around the courier: the lantern inks what it lights.
-export function revealAround(state, radius) {
-  const { maze, explored, player } = state;
-  const r = Math.ceil(radius);
-  for (let y = player.tile.y - r; y <= player.tile.y + r; y++) {
-    for (let x = player.tile.x - r; x <= player.tile.x + r; x++) {
-      if (x < 0 || y < 0 || x >= maze.W || y >= maze.H) continue;
-      const d = Math.hypot(x - player.tile.x, y - player.tile.y);
-      if (d <= radius + 0.4) explored.add(key(x, y));
-    }
-  }
-}
-
-export function drawParchmentMap(ctx, state, width, height, time) {
-  const { maze, explored, player } = state;
-  ctx.save();
-  // Parchment sheet with a burnt edge.
-  ctx.fillStyle = PARCHMENT;
-  ctx.fillRect(0, 0, width, height);
-  ctx.strokeStyle = PARCHMENT_EDGE;
-  ctx.lineWidth = 6;
-  ctx.strokeRect(3, 3, width - 6, height - 6);
-  ctx.strokeStyle = 'rgba(122, 90, 52, 0.55)';
-  ctx.lineWidth = 1.5;
-  ctx.strokeRect(10, 10, width - 20, height - 20);
-
-  const pad = 16;
-  const scale = Math.min((width - pad * 2) / maze.W, (height - pad * 2) / maze.H);
-  const ox = (width - maze.W * scale) / 2;
-  const oy = (height - maze.H * scale) / 2;
-  const px = (x) => ox + x * scale;
-  const py = (y) => oy + y * scale;
-
-  // Ink only what the lantern has lit. Blank parchment is the unknown.
-  for (let y = 0; y < maze.H; y++) {
-    for (let x = 0; x < maze.W; x++) {
-      if (!explored.has(key(x, y))) continue;
-      const t = tileAt(maze, x, y);
-      if (t === TILE.WALL) {
-        ctx.fillStyle = INK_WALL;
-        ctx.fillRect(px(x), py(y), scale + 0.5, scale + 0.5);
-      } else if (t === TILE.FLOODED) {
-        ctx.fillStyle = INK_FLOODED;
-        ctx.fillRect(px(x), py(y), scale + 0.5, scale + 0.5);
-      } else if (t === TILE.GATE) {
-        ctx.fillStyle = '#b8862e';
-        ctx.fillRect(px(x), py(y), scale + 0.5, scale + 0.5);
-      } else {
-        ctx.fillStyle = INK_FLOOR;
-        ctx.fillRect(px(x), py(y), scale + 0.5, scale + 0.5);
+  // Ink everything the light currently touches. Returns true when new
+  // floor was inked, so the HUD percentage can refresh.
+  function ink(game) {
+    var map = game.map, maze = game.maze, p = game.player;
+    var changed = false;
+    var r = Math.ceil(INK_RADIUS);
+    for (var y = p.y - r; y <= p.y + r; y++) {
+      for (var x = p.x - r; x <= p.x + r; x++) {
+        if (x < 0 || y < 0 || x >= maze.W || y >= maze.H) continue;
+        var dx = x + 0.5 - p.px, dy = y + 0.5 - p.py;
+        if (dx * dx + dy * dy > INK_RADIUS * INK_RADIUS) continue;
+        var i = y * maze.W + x;
+        if (!map.explored.has(i)) {
+          map.explored.add(i);
+          if (maze.tiles[i] !== root.LL.MazeGen.WALL) {
+            map.inkedFloor += 1;
+            changed = true;
+          }
+        }
       }
     }
+    return changed;
   }
 
-  // Chalk marks the courier left on junctions.
-  ctx.strokeStyle = '#8a5a2b';
-  ctx.lineWidth = Math.max(1.4, scale * 0.16);
-  ctx.lineCap = 'round';
-  for (const mark of state.chalk) {
-    if (!explored.has(key(mark.x, mark.y))) continue;
-    const cx = px(mark.x) + scale / 2, cy = py(mark.y) + scale / 2;
-    const r = scale * 0.34;
-    ctx.beginPath();
-    ctx.moveTo(cx - r, cy - r); ctx.lineTo(cx + r, cy + r);
-    ctx.moveTo(cx + r, cy - r); ctx.lineTo(cx - r, cy + r);
-    ctx.stroke();
+  function percent(game) {
+    return Math.round((game.map.inkedFloor / game.maze.floorCount) * 100);
   }
 
-  // Keys and flasks only once their tile has been inked.
-  for (const k of maze.keys) {
-    if (k.taken || !explored.has(key(k.x, k.y))) continue;
-    drawMapDot(ctx, px(k.x) + scale / 2, py(k.y) + scale / 2, scale, '#c9922e', 'K');
-  }
-  for (const f of maze.flasks) {
-    if (f.taken || !explored.has(key(f.x, f.y))) continue;
-    drawMapDot(ctx, px(f.x) + scale / 2, py(f.y) + scale / 2, scale, '#d97706', 'O');
+  function isExplored(game, x, y) {
+    return game.map.explored.has(y * game.maze.W + x);
   }
 
-  // The exit is drawn in gold once seen, or while the compass pulse burns.
-  const exitSeen = explored.has(key(maze.exit.x, maze.exit.y));
-  if (exitSeen || state.lantern.compassActive(state.time)) {
-    const cx = px(maze.exit.x) + scale / 2, cy = py(maze.exit.y) + scale / 2;
-    const pulse = 1 + Math.sin(time * 4) * 0.18;
-    ctx.fillStyle = '#e0a81c';
-    ctx.beginPath();
-    ctx.arc(cx, cy, scale * 0.62 * pulse, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#7a5410';
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-    if (scale >= 9) {
-      ctx.fillStyle = '#4a3205';
-      ctx.font = `bold ${Math.max(9, scale * 0.72)}px Georgia, serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('EXIT', cx, cy - scale * 0.95);
+  // Parchment base with a soft vignette and a few fibre flecks, drawn
+  // deterministically so the paper does not shimmer between frames.
+  function parchment(ctx, w, h) {
+    var grad = ctx.createRadialGradient(w / 2, h / 2, 10, w / 2, h / 2, w * 0.72);
+    grad.addColorStop(0, '#f7ead0');
+    grad.addColorStop(0.75, '#efdcb4');
+    grad.addColorStop(1, '#e2c892');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(146, 110, 58, 0.16)';
+    for (var i = 0; i < 46; i++) {
+      var fx = ((i * 173) % 97) / 97 * w;
+      var fy = ((i * 269) % 89) / 89 * h;
+      ctx.fillRect(fx, fy, 2.2, 1.1);
     }
   }
 
-  // Start post and the courier, a teal dot with a lantern halo.
-  ctx.fillStyle = '#5a4632';
-  ctx.beginPath();
-  ctx.arc(px(maze.start.x) + scale / 2, py(maze.start.y) + scale / 2,
-    Math.max(2, scale * 0.22), 0, Math.PI * 2);
-  ctx.fill();
-  const pcx = px(player.x) + scale / 2, pcy = py(player.y) + scale / 2;
-  const halo = ctx.createRadialGradient(pcx, pcy, 0, pcx, pcy, scale * 1.6);
-  halo.addColorStop(0, 'rgba(255, 179, 64, 0.85)');
-  halo.addColorStop(1, 'rgba(255, 179, 64, 0)');
-  ctx.fillStyle = halo;
-  ctx.beginPath();
-  ctx.arc(pcx, pcy, scale * 1.6, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#0f766e';
-  ctx.beginPath();
-  ctx.arc(pcx, pcy, Math.max(2.6, scale * 0.34), 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#083f3a';
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
-  ctx.restore();
-}
+  function draw(ctx, w, h, game, big) {
+    var maze = game.maze, MG = root.LL.MazeGen;
+    parchment(ctx, w, h);
 
-function drawMapDot(ctx, cx, cy, scale, color, letter) {
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.arc(cx, cy, Math.max(3, scale * 0.42), 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(60, 40, 10, 0.8)';
-  ctx.lineWidth = 1.2;
-  ctx.stroke();
-  if (scale >= 10) {
-    ctx.fillStyle = '#fff7e0';
-    ctx.font = `bold ${Math.max(8, scale * 0.55)}px Georgia, serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(letter, cx, cy + 0.5);
+    var margin = big ? 18 : 8;
+    var tile = Math.min((w - margin * 2) / maze.W, (h - margin * 2) / maze.H);
+    var ox = (w - tile * maze.W) / 2;
+    var oy = (h - tile * maze.H) / 2;
+    function px(x) { return ox + x * tile; }
+    function py(y) { return oy + y * tile; }
+
+    // Inked tiles: corridors in brown ink, stacks as pale blocks,
+    // floodwater washed blue, gates barred in rust.
+    for (var y = 0; y < maze.H; y++) {
+      for (var x = 0; x < maze.W; x++) {
+        if (!isExplored(game, x, y)) continue;
+        var t = maze.tiles[y * maze.W + x];
+        if (t === MG.WALL) {
+          ctx.fillStyle = 'rgba(122, 92, 52, 0.20)';
+          ctx.fillRect(px(x), py(y), tile, tile);
+        } else if (t === MG.FLOODED) {
+          ctx.fillStyle = '#7fb2c9';
+          ctx.fillRect(px(x), py(y), tile, tile);
+        } else if (t === MG.GATE) {
+          ctx.fillStyle = '#a63d2a';
+          ctx.fillRect(px(x), py(y), tile, tile);
+        } else {
+          ctx.fillStyle = '#4a3517';
+          ctx.fillRect(px(x), py(y), tile, tile);
+        }
+      }
+    }
+
+    function marker(x, y, drawFn) {
+      if (isExplored(game, x, y)) drawFn(px(x) + tile / 2, py(y) + tile / 2);
+    }
+
+    // Start: a small ink ring where the courier entered.
+    marker(maze.start.x, maze.start.y, function (cx, cy) {
+      ctx.strokeStyle = '#fdf6e3';
+      ctx.lineWidth = Math.max(1.4, tile * 0.14);
+      ctx.beginPath();
+      ctx.arc(cx, cy, tile * 0.3, 0, Math.PI * 2);
+      ctx.stroke();
+    });
+
+    // Chalk marks: white crosses the player left behind.
+    game.player.marks.forEach(function (i) {
+      var x = i % maze.W, y = Math.floor(i / maze.W);
+      var cx = px(x) + tile / 2, cy = py(y) + tile / 2, r = tile * 0.34;
+      ctx.strokeStyle = '#8a6a30';
+      ctx.lineWidth = Math.max(2, tile * 0.22);
+      ctx.beginPath();
+      ctx.moveTo(cx - r, cy - r); ctx.lineTo(cx + r, cy + r);
+      ctx.moveTo(cx + r, cy - r); ctx.lineTo(cx - r, cy + r);
+      ctx.stroke();
+      ctx.strokeStyle = '#fffdf4';
+      ctx.lineWidth = Math.max(1.2, tile * 0.13);
+      ctx.beginPath();
+      ctx.moveTo(cx - r, cy - r); ctx.lineTo(cx + r, cy + r);
+      ctx.moveTo(cx + r, cy - r); ctx.lineTo(cx - r, cy + r);
+      ctx.stroke();
+    });
+
+    // Brass keys still waiting, and oil flasks.
+    game.keysLeft.forEach(function (key) {
+      marker(key.x, key.y, function (cx, cy) {
+        ctx.fillStyle = '#e8a51c';
+        ctx.strokeStyle = '#7a4d05';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(2.6, tile * 0.3), 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+      });
+    });
+    game.flasksLeft.forEach(function (flask) {
+      marker(flask.x, flask.y, function (cx, cy) {
+        ctx.fillStyle = '#d97b16';
+        var s = Math.max(3, tile * 0.34);
+        ctx.fillRect(cx - s / 2, cy - s / 2, s, s);
+      });
+    });
+
+    // Sentries the parchment knows about: red eyes on paper.
+    game.sentries.forEach(function (sentry) {
+      marker(sentry.x, sentry.y, function (cx, cy) {
+        ctx.fillStyle = '#c1271b';
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(2.6, tile * 0.3), 0, Math.PI * 2);
+        ctx.fill();
+      });
+    });
+
+    // The golden exit: a star once inked, and it also shines through
+    // the parchment during the opening glow and compass pulses.
+    var exitKnown = isExplored(game, maze.exit.x, maze.exit.y) ||
+      game.lantern.glow > 0 || game.lantern.pulse > 0;
+    if (exitKnown) {
+      var ex = px(maze.exit.x) + tile / 2, ey = py(maze.exit.y) + tile / 2;
+      var R = Math.max(5, tile * 0.62), r2 = R * 0.45;
+      ctx.fillStyle = '#e8a51c';
+      ctx.strokeStyle = '#7a4d05';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (var s = 0; s < 10; s++) {
+        var ang = -Math.PI / 2 + s * Math.PI / 5;
+        var rad = s % 2 === 0 ? R : r2;
+        var vx = ex + Math.cos(ang) * rad, vy = ey + Math.sin(ang) * rad;
+        if (s === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
+      }
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      if (big) {
+        ctx.fillStyle = '#7a4d05';
+        ctx.font = '800 13px "Segoe UI", Arial, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('EXIT', ex, ey - R - 5);
+      }
+    }
+
+    // The courier: amber dot with a dark ring, always on the map.
+    var cxp = px(game.player.px - 0.5) + tile / 2;
+    var cyp = py(game.player.py - 0.5) + tile / 2;
+    ctx.fillStyle = '#ffb84d';
+    ctx.strokeStyle = '#2a1a02';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cxp, cyp, Math.max(3.4, tile * 0.36), 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+
+    // Compass needle on the parchment while a pulse lasts.
+    if (game.lantern.pulse > 0) {
+      var gx = px(maze.exit.x) + tile / 2, gy = py(maze.exit.y) + tile / 2;
+      ctx.strokeStyle = 'rgba(166, 61, 42, 0.75)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(cxp, cyp);
+      ctx.lineTo(gx, gy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
   }
-}
+
+  root.LL = root.LL || {};
+  root.LL.Minimap = {
+    create: create,
+    ink: ink,
+    percent: percent,
+    isExplored: isExplored,
+    draw: draw,
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

@@ -1,462 +1,529 @@
-// render.js — draws the flooded archive: book-stack walls with readable
-// spines, stone corridors, the gold exit gate, brass keys, oil flasks,
-// chalk marks, red-eyed sentries with their chase rings, the courier in
-// a pool of lantern light, and the darkness the oil is holding back.
-// The exit beacon and sentry eyes glow through the fog, so the goal and
-// the threat stay findable in a still frame.
+// render.js — drawing the vault: book stacks, lantern light, actors.
+//
+// The camera follows the courier at a fixed 36px tile. Walls are book
+// stacks with readable spines, floors are archive stone, floodwater
+// shines blue, and the exit gate is always gold so the way out stays
+// findable. Fog is a radial darkening that never exceeds half
+// opacity — the maze must read in a still frame — while the warm
+// lantern pool shrinks with the oil. Sentries carry a dashed chase
+// ring on the floor so the threat reads before it moves.
 
-import { TILE, tileAt } from './maze-gen.js';
-import { CHASE_RADIUS } from './sentries.js';
+(function (root) {
+  'use strict';
 
-const SPINE_COLORS = ['#9c4a38', '#3a7285', '#8a743a', '#4f8563', '#73406a',
-  '#a87236', '#406887', '#8c3d45', '#647c2a', '#8f6c48'];
+  var TILE = 36;
+  var VIEW_W = 880;
+  var VIEW_H = 572;
 
-// The camera follows the courier at a fixed tile size, so actors, gates
-// and the chase ring read at a glance; the parchment map holds the whole
-// vault. ox/oy are the pixel offset of tile (0,0), negative when scrolled.
-export const TILE_PX = 36;
+  var SPINE_COLORS = ['#7a3b2e', '#2e5e4e', '#31517a', '#8a6a2a', '#5e2e4e', '#74624a', '#274156'];
 
-export function mazeLayout(maze, width, height, focus) {
-  const tile = TILE_PX;
-  const viewX = width / tile;
-  const viewY = height / tile;
-  const camX = clamp(focus.x + 0.5 - viewX / 2, 0, Math.max(0, maze.W - viewX));
-  const camY = clamp(focus.y + 0.5 - viewY / 2, 0, Math.max(0, maze.H - viewY));
-  return { tile, ox: -camX * tile, oy: -camY * tile, camX, camY };
-}
-
-function clamp(v, lo, hi) {
-  return Math.min(hi, Math.max(lo, v));
-}
-
-function hash2(x, y) {
-  let h = (x * 374761393 + y * 668265263) ^ 0x5bf03635;
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
-}
-
-// The stacks and stone floor never move, so they are painted once onto an
-// offscreen layer per mission (and repainted when a gate grinds open).
-// Each frame then only draws actors, items, light and fog.
-let staticLayer = { maze: null, tile: 0, openGates: -1, canvas: null };
-
-function drawStaticLayer(state, tile) {
-  const { maze } = state;
-  const openGates = maze.gates.filter((g) => g.open).length;
-  if (staticLayer.maze === maze && staticLayer.tile === tile
-    && staticLayer.openGates === openGates && staticLayer.canvas) {
-    return staticLayer.canvas;
+  function hash(x, y, salt) {
+    var h = (x * 374761393 + y * 668265263 + (salt || 0) * 2246822519) >>> 0;
+    h = (h ^ (h >> 13)) >>> 0;
+    h = Math.imul(h, 1274126177) >>> 0;
+    return ((h ^ (h >> 16)) >>> 0) / 4294967296;
   }
-  const canvas = document.createElement('canvas');
-  canvas.width = maze.W * tile;
-  canvas.height = maze.H * tile;
-  const g = canvas.getContext('2d');
-  for (let y = 0; y < maze.H; y++) {
-    for (let x = 0; x < maze.W; x++) {
-      const t = tileAt(maze, x, y);
-      if (t === TILE.WALL) drawStack(g, x * tile, y * tile, tile, x, y);
-      else drawFloor(g, x * tile, y * tile, tile, x, y, t, 0);
+
+  function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+
+  // Camera in tile units, centred on the courier, clamped to the vault.
+  function camera(game) {
+    var maze = game.maze;
+    return {
+      x: clamp(game.player.px - VIEW_W / TILE / 2, 0, Math.max(0, maze.W - VIEW_W / TILE)),
+      y: clamp(game.player.py - VIEW_H / TILE / 2, 0, Math.max(0, maze.H - VIEW_H / TILE)),
+    };
+  }
+
+  function drawFloor(ctx, sx, sy, x, y, flooded, now) {
+    var checker = (x + y) % 2 === 0;
+    ctx.fillStyle = flooded ? '#173f57' : (checker ? '#1a4036' : '#173b32');
+    ctx.fillRect(sx, sy, TILE, TILE);
+    ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(sx + 0.5, sy + 0.5, TILE - 1, TILE - 1);
+    if (flooded) {
+      ctx.fillStyle = 'rgba(127,178,201,0.35)';
+      var wave = Math.sin(now * 2.2 + x * 1.3 + y) * 2;
+      ctx.fillRect(sx + 4, sy + TILE * 0.55 + wave, TILE - 8, 3);
+      ctx.fillRect(sx + 8, sy + TILE * 0.78 - wave, TILE - 16, 2);
+    } else if (hash(x, y, 7) > 0.82) {
+      // A fallen page on the archive floor.
+      ctx.fillStyle = 'rgba(240,220,178,0.5)';
+      ctx.save();
+      ctx.translate(sx + TILE / 2, sy + TILE / 2);
+      ctx.rotate(hash(x, y, 8) * 1.2 - 0.6);
+      ctx.fillRect(-7, -5, 14, 10);
+      ctx.restore();
     }
   }
-  staticLayer = { maze, tile, openGates, canvas };
-  return canvas;
-}
 
-export function drawScene(ctx, state, width, height, time) {
-  const { maze, player, sentries, lantern } = state;
-  const { tile, ox, oy } = mazeLayout(maze, width, height, player);
-  const X = (x) => ox + x * tile;
-  const Y = (y) => oy + y * tile;
-
-  ctx.fillStyle = '#04101a';
-  ctx.fillRect(0, 0, width, height);
-
-  const shake = state.shake > 0 ? (Math.random() - 0.5) * 4 * state.shake : 0;
-  ctx.save();
-  ctx.translate(shake, shake * 0.6);
-
-  ctx.drawImage(drawStaticLayer(state, tile), ox, oy);
-
-  drawExit(ctx, state, X(maze.exit.x), Y(maze.exit.y), tile, time);
-  for (const gate of maze.gates) {
-    if (!gate.open) drawGate(ctx, X(gate.x), Y(gate.y), tile, state.keysHeld > 0, time);
+  function drawStack(ctx, sx, sy, x, y) {
+    // The stack block: dark wood frame, rows of book spines, lit top.
+    ctx.fillStyle = '#241a10';
+    ctx.fillRect(sx, sy, TILE, TILE);
+    var rows = 2;
+    for (var r = 0; r < rows; r++) {
+      var ry = sy + 3 + r * (TILE / rows);
+      var rh = TILE / rows - 5;
+      var bx = sx + 3;
+      var shelfEnd = sx + TILE - 3;
+      var i = 0;
+      while (bx < shelfEnd - 3) {
+        var bw = 4 + Math.floor(hash(x * 10 + i, y * 10 + r, 3) * 4);
+        if (bx + bw > shelfEnd) bw = shelfEnd - bx;
+        ctx.fillStyle = SPINE_COLORS[Math.floor(hash(x + i, y + r, 4) * SPINE_COLORS.length)];
+        ctx.fillRect(bx, ry, bw - 1, rh);
+        ctx.fillStyle = 'rgba(255,220,150,0.55)';
+        ctx.fillRect(bx + 1, ry + 2, Math.max(1, bw - 3), 1.4);
+        bx += bw;
+        i++;
+      }
+      ctx.fillStyle = '#3a2a16';
+      ctx.fillRect(sx + 2, ry + rh, TILE - 4, 2.4);
+    }
+    ctx.fillStyle = 'rgba(255,207,122,0.20)';
+    ctx.fillRect(sx, sy, TILE, 3);
+    ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+    ctx.strokeRect(sx + 0.5, sy + 0.5, TILE - 1, TILE - 1);
   }
-  for (const k of maze.keys) if (!k.taken) drawKey(ctx, X(k.x), Y(k.y), tile, time);
-  for (const f of maze.flasks) if (!f.taken) drawFlask(ctx, X(f.x), Y(f.y), tile, time);
-  for (const mark of state.chalk) drawChalk(ctx, X(mark.x), Y(mark.y), tile);
 
-  // Chase rings under the actors: the red circle is the danger itself.
-  for (const s of sentries) {
-    if (s.state === 'stunned') continue;
-    const cx = X(s.x) + tile / 2, cy = Y(s.y) + tile / 2;
-    const chasing = s.state === 'chase';
-    ctx.strokeStyle = chasing ? 'rgba(255, 59, 48, 0.75)' : 'rgba(255, 59, 48, 0.28)';
+  function drawGate(ctx, sx, sy, now) {
+    ctx.fillStyle = '#1c2622';
+    ctx.fillRect(sx, sy, TILE, TILE);
+    ctx.fillStyle = '#46565e';
+    for (var i = 0; i < 4; i++) ctx.fillRect(sx + 4 + i * 8, sy + 2, 4, TILE - 4);
+    ctx.fillStyle = '#5b6b72';
+    ctx.fillRect(sx + 2, sy + 6, TILE - 4, 4);
+    ctx.fillRect(sx + 2, sy + TILE - 10, TILE - 4, 4);
+    // Brass padlock, gently swinging.
+    var swing = Math.sin(now * 2.4) * 0.08;
+    ctx.save();
+    ctx.translate(sx + TILE / 2, sy + TILE / 2);
+    ctx.rotate(swing);
+    ctx.strokeStyle = '#c9973f';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, -3, 5.5, Math.PI, 0);
+    ctx.stroke();
+    ctx.fillStyle = '#e8a51c';
+    ctx.fillRect(-7, -3, 14, 12);
+    ctx.fillStyle = '#5e3d05';
+    ctx.beginPath();
+    ctx.arc(0, 2, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(-1.1, 2, 2.2, 4.5);
+    ctx.restore();
+    // LOCKED label: the gate must read in a still frame.
+    ctx.font = '800 9.5px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(6,20,17,0.85)';
+    ctx.fillRect(sx + TILE / 2 - 21, sy - 13, 42, 13);
+    ctx.fillStyle = '#ffb84d';
+    ctx.fillText('LOCKED', sx + TILE / 2, sy - 3);
+  }
+
+  function drawExit(ctx, sx, sy, now, glow) {
+    var pulse = 0.5 + 0.5 * Math.sin(now * 3.2);
+    // Golden arch and door.
+    var grad = ctx.createLinearGradient(sx, sy, sx, sy + TILE);
+    grad.addColorStop(0, '#ffe08a');
+    grad.addColorStop(1, '#d98a10');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(sx + 4, sy + TILE);
+    ctx.lineTo(sx + 4, sy + 14);
+    ctx.quadraticCurveTo(sx + TILE / 2, sy - 4, sx + TILE - 4, sy + 14);
+    ctx.lineTo(sx + TILE - 4, sy + TILE);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#7a4d05';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(122,77,5,0.7)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(sx + TILE / 2, sy + 6);
+    ctx.lineTo(sx + TILE / 2, sy + TILE);
+    ctx.stroke();
+    ctx.fillStyle = '#7a4d05';
+    ctx.beginPath();
+    ctx.arc(sx + TILE / 2 - 5, sy + TILE * 0.58, 2.4, 0, Math.PI * 2);
+    ctx.arc(sx + TILE / 2 + 5, sy + TILE * 0.58, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+    // Light spilling from the doorway.
+    ctx.fillStyle = 'rgba(255,207,122,' + (0.20 + 0.14 * pulse + glow * 0.2) + ')';
+    ctx.beginPath();
+    ctx.ellipse(sx + TILE / 2, sy + TILE + 6, TILE * 0.75, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.font = '800 11px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(6,20,17,0.85)';
+    ctx.fillRect(sx + TILE / 2 - 20, sy - 16, 40, 14);
+    ctx.fillStyle = '#ffe08a';
+    ctx.fillText('EXIT', sx + TILE / 2, sy - 5.5);
+  }
+
+  function drawKey(ctx, cx, cy, now) {
+    var bob = Math.sin(now * 3 + cx) * 2;
+    ctx.save();
+    ctx.translate(cx, cy + bob);
+    ctx.rotate(-0.6);
+    ctx.strokeStyle = '#e8a51c';
+    ctx.lineWidth = 3.4;
+    ctx.beginPath();
+    ctx.arc(-6, 0, 5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-1, 0);
+    ctx.lineTo(11, 0);
+    ctx.stroke();
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(7, 0); ctx.lineTo(7, 5);
+    ctx.moveTo(11, 0); ctx.lineTo(11, 6);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = 'rgba(255,207,122,0.35)';
+    ctx.beginPath();
+    ctx.arc(cx, cy + bob, 13 + Math.sin(now * 3 + cx) * 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawFlask(ctx, cx, cy, now) {
+    var bob = Math.sin(now * 2.6 + cy) * 1.6;
+    ctx.save();
+    ctx.translate(cx, cy + bob);
+    ctx.fillStyle = 'rgba(255,184,77,0.30)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#8a5a10';
+    ctx.fillRect(-3, -12, 6, 5);
+    var grad = ctx.createLinearGradient(0, -8, 0, 12);
+    grad.addColorStop(0, '#ffc95e');
+    grad.addColorStop(1, '#d97b16');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(-3, -7);
+    ctx.quadraticCurveTo(-9, -2, -8, 6);
+    ctx.quadraticCurveTo(-7, 12, 0, 12);
+    ctx.quadraticCurveTo(7, 12, 8, 6);
+    ctx.quadraticCurveTo(9, -2, 3, -7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#7a4d05';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.65)';
+    ctx.fillRect(-5, -3, 2.6, 9);
+    ctx.restore();
+  }
+
+  function drawChalk(ctx, sx, sy) {
+    var cx = sx + TILE / 2, cy = sy + TILE / 2, r = 7.5;
+    ctx.strokeStyle = 'rgba(253,246,227,0.92)';
+    ctx.lineWidth = 3.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - r, cy - r); ctx.lineTo(cx + r, cy + r);
+    ctx.moveTo(cx + r, cy - r); ctx.lineTo(cx - r, cy + r);
+    ctx.stroke();
+    ctx.lineCap = 'butt';
+  }
+
+  function drawSentry(ctx, sx, sy, sentry, now) {
+    var chasing = sentry.state === 'chase';
+    // Chase ring on the floor: the threat radius, readable in a still.
+    ctx.strokeStyle = chasing ? 'rgba(255,59,48,0.55)' : 'rgba(255,59,48,0.16)';
     ctx.lineWidth = chasing ? 2.4 : 1.6;
     ctx.setLineDash([7, 6]);
-    ctx.lineDashOffset = -time * (chasing ? 26 : 8);
     ctx.beginPath();
-    ctx.arc(cx, cy, CHASE_RADIUS * tile, 0, Math.PI * 2);
+    ctx.arc(sx, sy, root.LL.Sentries.CHASE_RANGE * TILE, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
     if (chasing) {
-      ctx.fillStyle = 'rgba(255, 59, 48, 0.07)';
+      ctx.fillStyle = 'rgba(255,59,48,0.07)';
       ctx.beginPath();
-      ctx.arc(cx, cy, CHASE_RADIUS * tile, 0, Math.PI * 2);
+      ctx.arc(sx, sy, root.LL.Sentries.CHASE_RANGE * TILE, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    var bob = Math.sin(now * (chasing ? 9 : 5) + sentry.homeX) * 1.8;
+    ctx.save();
+    ctx.translate(sx, sy + bob);
+    ctx.scale(1.22, 1.22);
+    // Shadow and hooded robe.
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.beginPath();
+    ctx.ellipse(0, 15 - bob, 12, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    var robe = ctx.createLinearGradient(0, -16, 0, 16);
+    robe.addColorStop(0, chasing ? '#3a2430' : '#232c38');
+    robe.addColorStop(1, '#10151d');
+    ctx.fillStyle = robe;
+    ctx.beginPath();
+    ctx.moveTo(-11, 15);
+    ctx.quadraticCurveTo(-12, -6, -6, -13);
+    ctx.quadraticCurveTo(0, -19, 6, -13);
+    ctx.quadraticCurveTo(12, -6, 11, 15);
+    ctx.quadraticCurveTo(0, 11, -11, 15);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = chasing ? 'rgba(255,59,48,0.7)' : 'rgba(120,140,160,0.4)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    // Hood void and the red eyes.
+    ctx.fillStyle = '#05070a';
+    ctx.beginPath();
+    ctx.ellipse(0, -8, 7, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    var eyeGlow = chasing ? 1 : 0.75 + 0.25 * Math.sin(now * 2 + sentry.homeY);
+    ctx.fillStyle = 'rgba(255,59,48,' + eyeGlow + ')';
+    ctx.shadowColor = '#ff3b30';
+    ctx.shadowBlur = chasing ? 9 : 5;
+    ctx.beginPath();
+    ctx.arc(-3.2, -8, 2.3, 0, Math.PI * 2);
+    ctx.arc(3.2, -8, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.restore();
+
+    if (chasing) {
+      ctx.font = '800 17px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ff3b30';
+      ctx.strokeStyle = 'rgba(6,20,17,0.9)';
+      ctx.lineWidth = 3.5;
+      ctx.strokeText('!', sx, sy - 24 + bob);
+      ctx.fillText('!', sx, sy - 24 + bob);
     }
   }
 
-  for (const s of sentries) drawSentry(ctx, X(s.x), Y(s.y), tile, s, time);
-  drawCourier(ctx, X(player.x), Y(player.y), tile, player, time, state.invuln > 0);
+  function drawCourier(ctx, sx, sy, game, now) {
+    var p = game.player;
+    if (p.invuln > 0 && Math.floor(now * 9) % 2 === 0) ctx.globalAlpha = 0.45;
+    var moving = !!p.glide;
+    var bob = moving ? Math.abs(Math.sin(now * 16)) * 2.2 : Math.sin(now * 2.4) * 0.8;
+    var squash = p.bump > 0 ? 1 - p.bump * 0.7 : 1;
 
-  // Darkness: a radial pool of lantern light, shrinking with the oil.
-  const pcx = X(player.x) + tile / 2, pcy = Y(player.y) + tile / 2;
-  const radiusPx = lantern.radiusTiles(time) * tile;
-  const fog = ctx.createRadialGradient(pcx, pcy, radiusPx * 0.32, pcx, pcy, radiusPx);
-  fog.addColorStop(0, 'rgba(3, 10, 16, 0)');
-  fog.addColorStop(0.62, 'rgba(3, 10, 16, 0.13)');
-  fog.addColorStop(1, 'rgba(3, 10, 16, 0.5)');
-  ctx.fillStyle = fog;
-  ctx.fillRect(-8, -8, width + 16, height + 16);
-  // Warm tint inside the pool so the light itself is visible.
-  const warm = ctx.createRadialGradient(pcx, pcy, 0, pcx, pcy, radiusPx);
-  warm.addColorStop(0, 'rgba(255, 179, 64, 0.30)');
-  warm.addColorStop(0.7, 'rgba(255, 150, 40, 0.12)');
-  warm.addColorStop(1, 'rgba(255, 150, 40, 0)');
-  ctx.fillStyle = warm;
-  ctx.fillRect(-8, -8, width + 16, height + 16);
-
-  // Through the fog: the gold beacon of the exit, and sentry eyes.
-  drawExitBeacon(ctx, X(maze.exit.x) + tile / 2, Y(maze.exit.y) + tile / 2, tile, time,
-    state.time < state.exitGlowUntil || lantern.compassActive(state.time));
-  for (const s of sentries) {
-    if (s.state === 'stunned') continue;
-    drawEyes(ctx, X(s.x) + tile / 2, Y(s.y) + tile / 2, tile, s.state === 'chase', time);
-  }
-  drawCourierLantern(ctx, pcx, pcy, tile, player, time);
-
-  if (lantern.compassActive(state.time)) {
-    drawCompass(ctx, state, pcx, pcy,
-      X(maze.exit.x) + tile / 2, Y(maze.exit.y) + tile / 2, tile);
-  }
-  ctx.restore();
-
-  if (state.flash > 0) {
-    ctx.fillStyle = `rgba(255, 59, 48, ${Math.min(0.32, state.flash * 0.4)})`;
-    ctx.fillRect(0, 0, width, height);
-  }
-  if (lantern.low && state.status === 'playing') {
-    const pulse = 0.1 + Math.sin(time * 5) * 0.05;
-    const edge = ctx.createRadialGradient(width / 2, height / 2, height * 0.42,
-      width / 2, height / 2, height * 0.78);
-    edge.addColorStop(0, 'rgba(180, 30, 20, 0)');
-    edge.addColorStop(1, `rgba(180, 30, 20, ${pulse + 0.12})`);
-    ctx.fillStyle = edge;
-    ctx.fillRect(0, 0, width, height);
-  }
-}
-
-function drawFloor(ctx, x, y, tile, gx, gy, type, time) {
-  const checker = (gx + gy) % 2 === 0;
-  ctx.fillStyle = checker ? '#305664' : '#284a57';
-  ctx.fillRect(x, y, tile, tile);
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.25)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(x + 0.5, y + 0.5, tile - 1, tile - 1);
-  if (hash2(gx, gy) > 0.86) {
-    ctx.fillStyle = 'rgba(233, 217, 174, 0.10)';
-    ctx.fillRect(x + tile * 0.2, y + tile * 0.42, tile * 0.6, tile * 0.16);
-  }
-  if (type === TILE.FLOODED) {
-    ctx.fillStyle = 'rgba(38, 110, 140, 0.55)';
-    ctx.fillRect(x, y, tile, tile);
-    ctx.strokeStyle = `rgba(170, 220, 235, ${0.35 + Math.sin(time * 2 + gx) * 0.15})`;
-    ctx.lineWidth = 1.4;
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.scale(1.18, 1.18);
+    ctx.fillStyle = 'rgba(0,0,0,0.42)';
     ctx.beginPath();
-    ctx.moveTo(x + tile * 0.15, y + tile * 0.62);
-    ctx.quadraticCurveTo(x + tile * 0.5, y + tile * 0.5, x + tile * 0.85, y + tile * 0.62);
-    ctx.stroke();
-  }
-}
-
-// A wall tile is a book stack: dark shelf, coloured spines, gilt bands.
-function drawStack(ctx, x, y, tile, gx, gy) {
-  ctx.fillStyle = '#122e3a';
-  ctx.fillRect(x, y, tile, tile);
-  const books = 4;
-  const bw = tile / books;
-  for (let i = 0; i < books; i++) {
-    const h = hash2(gx * 7 + i, gy * 13);
-    const inset = 1 + h * 2;
-    ctx.fillStyle = SPINE_COLORS[Math.floor(h * SPINE_COLORS.length) % SPINE_COLORS.length];
-    ctx.fillRect(x + i * bw + 0.7, y + inset, bw - 1.4, tile - inset * 2);
-    ctx.fillStyle = 'rgba(255, 215, 120, 0.55)';
-    ctx.fillRect(x + i * bw + 1.6, y + tile * 0.24, bw - 3.2, 1.6);
-    ctx.fillRect(x + i * bw + 1.6, y + tile * 0.72, bw - 3.2, 1.6);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
-    ctx.fillRect(x + i * bw + 0.7, y + tile - inset - 2.4, bw - 1.4, 2.4);
-  }
-  ctx.fillStyle = 'rgba(120, 200, 210, 0.10)';
-  ctx.fillRect(x, y, tile, 2);
-}
-
-function drawExit(ctx, state, x, y, tile, time) {
-  const cx = x + tile / 2, cy = y + tile / 2;
-  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, tile * 1.5);
-  glow.addColorStop(0, 'rgba(255, 205, 80, 0.55)');
-  glow.addColorStop(1, 'rgba(255, 205, 80, 0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(x - tile, y - tile, tile * 3, tile * 3);
-  // Golden arch with an open door of light.
-  ctx.fillStyle = '#8a5f14';
-  ctx.fillRect(x + tile * 0.12, y + tile * 0.05, tile * 0.76, tile * 0.95);
-  ctx.fillStyle = '#ffd75e';
-  ctx.beginPath();
-  ctx.moveTo(x + tile * 0.24, y + tile);
-  ctx.lineTo(x + tile * 0.24, y + tile * 0.34);
-  ctx.quadraticCurveTo(cx, y - tile * 0.08, x + tile * 0.76, y + tile * 0.34);
-  ctx.lineTo(x + tile * 0.76, y + tile);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = '#fff3c4';
-  ctx.beginPath();
-  ctx.moveTo(x + tile * 0.36, y + tile);
-  ctx.lineTo(x + tile * 0.36, y + tile * 0.4);
-  ctx.quadraticCurveTo(cx, y + tile * 0.08, x + tile * 0.64, y + tile * 0.4);
-  ctx.lineTo(x + tile * 0.64, y + tile);
-  ctx.closePath();
-  ctx.fill();
-  if (tile >= 15) {
-    ctx.fillStyle = '#3a2803';
-    ctx.font = `bold ${Math.max(9, tile * 0.44)}px Georgia, serif`;
-    ctx.textAlign = 'center';
-    ctx.fillText('EXIT', cx, y - tile * 0.14);
-  }
-}
-
-function drawExitBeacon(ctx, cx, cy, tile, time, bright) {
-  const r = tile * (bright ? 1.7 : 1.05) * (1 + Math.sin(time * 3.2) * 0.12);
-  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-  glow.addColorStop(0, bright ? 'rgba(255, 215, 94, 0.85)' : 'rgba(255, 205, 80, 0.5)');
-  glow.addColorStop(1, 'rgba(255, 205, 80, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ffe9a3';
-  ctx.beginPath();
-  ctx.arc(cx, cy, Math.max(2.4, tile * 0.13), 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function drawGate(ctx, x, y, tile, hasKey, time) {
-  ctx.fillStyle = '#3d2c10';
-  ctx.fillRect(x, y, tile, tile);
-  ctx.fillStyle = '#c9922e';
-  for (let i = 0; i < 4; i++) {
-    ctx.fillRect(x + tile * (0.12 + i * 0.22), y + tile * 0.06, tile * 0.1, tile * 0.88);
-  }
-  ctx.fillRect(x + tile * 0.04, y + tile * 0.2, tile * 0.92, tile * 0.09);
-  ctx.fillRect(x + tile * 0.04, y + tile * 0.72, tile * 0.92, tile * 0.09);
-  // Padlock: green glint when the courier carries a key.
-  const cx = x + tile / 2, cy = y + tile / 2;
-  ctx.fillStyle = hasKey ? '#2f9e6e' : '#5a4632';
-  ctx.beginPath();
-  ctx.arc(cx, cy, tile * 0.2, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#e8d9b0';
-  ctx.lineWidth = Math.max(1.4, tile * 0.06);
-  ctx.beginPath();
-  ctx.arc(cx, cy - tile * 0.1, tile * 0.13, Math.PI, 0);
-  ctx.stroke();
-  ctx.fillStyle = '#fff7e0';
-  ctx.beginPath();
-  ctx.arc(cx, cy, tile * 0.055, 0, Math.PI * 2);
-  ctx.fill();
-  if (tile >= 15) {
-    ctx.fillStyle = '#ffd75e';
-    ctx.font = `bold ${Math.max(9, tile * 0.42)}px Georgia, serif`;
-    ctx.textAlign = 'center';
-    ctx.fillText('LOCKED', cx, y - tile * 0.14);
-  }
-}
-
-function drawKey(ctx, x, y, tile, time) {
-  const cx = x + tile / 2, cy = y + tile / 2 + Math.sin(time * 3 + x) * tile * 0.05;
-  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, tile * 0.8);
-  glow.addColorStop(0, 'rgba(255, 205, 80, 0.5)');
-  glow.addColorStop(1, 'rgba(255, 205, 80, 0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(x - tile * 0.4, y - tile * 0.4, tile * 1.8, tile * 1.8);
-  ctx.strokeStyle = '#e0a81c';
-  ctx.lineWidth = Math.max(2, tile * 0.13);
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.arc(cx - tile * 0.16, cy, tile * 0.17, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(cx, cy);
-  ctx.lineTo(cx + tile * 0.34, cy);
-  ctx.moveTo(cx + tile * 0.24, cy);
-  ctx.lineTo(cx + tile * 0.24, cy + tile * 0.16);
-  ctx.moveTo(cx + tile * 0.34, cy);
-  ctx.lineTo(cx + tile * 0.34, cy + tile * 0.2);
-  ctx.stroke();
-}
-
-function drawFlask(ctx, x, y, tile, time) {
-  const cx = x + tile / 2, cy = y + tile / 2 + Math.sin(time * 2.4 + y) * tile * 0.04;
-  ctx.fillStyle = 'rgba(255, 150, 40, 0.35)';
-  ctx.beginPath();
-  ctx.arc(cx, cy, tile * 0.42, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#b45309';
-  ctx.beginPath();
-  ctx.moveTo(cx - tile * 0.09, cy - tile * 0.3);
-  ctx.lineTo(cx + tile * 0.09, cy - tile * 0.3);
-  ctx.lineTo(cx + tile * 0.2, cy + tile * 0.05);
-  ctx.quadraticCurveTo(cx + tile * 0.24, cy + tile * 0.3, cx, cy + tile * 0.3);
-  ctx.quadraticCurveTo(cx - tile * 0.24, cy + tile * 0.3, cx - tile * 0.2, cy + tile * 0.05);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = '#ffb340';
-  ctx.fillRect(cx - tile * 0.15, cy + tile * 0.02, tile * 0.3, tile * 0.2);
-  ctx.fillStyle = '#e8d9b0';
-  ctx.fillRect(cx - tile * 0.1, cy - tile * 0.38, tile * 0.2, tile * 0.1);
-}
-
-function drawChalk(ctx, x, y, tile) {
-  const cx = x + tile / 2, cy = y + tile / 2, r = tile * 0.26;
-  ctx.strokeStyle = 'rgba(245, 240, 225, 0.92)';
-  ctx.lineWidth = Math.max(1.8, tile * 0.1);
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(cx - r, cy - r); ctx.lineTo(cx + r, cy + r);
-  ctx.moveTo(cx + r, cy - r); ctx.lineTo(cx - r, cy + r);
-  ctx.stroke();
-}
-
-function drawCourier(ctx, x, y, tile, player, time, invulnerable) {
-  const cx = x + tile / 2, cy = y + tile / 2;
-  const bob = player.moving ? Math.sin(time * 14) * tile * 0.03 : 0;
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
-  ctx.beginPath();
-  ctx.ellipse(cx, cy + tile * 0.36, tile * 0.3, tile * 0.12, 0, 0, Math.PI * 2);
-  ctx.fill();
-  if (invulnerable && Math.floor(time * 10) % 2 === 0) ctx.globalAlpha = 0.45;
-  // Teal cloak, cream hood, amber scarf: the courier reads at a glance.
-  ctx.fillStyle = '#0f766e';
-  ctx.beginPath();
-  ctx.moveTo(cx, cy - tile * 0.42 + bob);
-  ctx.quadraticCurveTo(cx + tile * 0.36, cy - tile * 0.1, cx + tile * 0.3, cy + tile * 0.36);
-  ctx.quadraticCurveTo(cx, cy + tile * 0.46, cx - tile * 0.3, cy + tile * 0.36);
-  ctx.quadraticCurveTo(cx - tile * 0.36, cy - tile * 0.1, cx, cy - tile * 0.42 + bob);
-  ctx.fill();
-  ctx.fillStyle = '#f2e3c2';
-  ctx.beginPath();
-  ctx.arc(cx, cy - tile * 0.2 + bob, tile * 0.2, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#134e4a';
-  ctx.beginPath();
-  ctx.arc(cx + player.facing.x * tile * 0.05, cy - tile * 0.2 + bob + player.facing.y * tile * 0.04,
-    tile * 0.13, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#f59e0b';
-  ctx.fillRect(cx - tile * 0.2, cy - tile * 0.02 + bob, tile * 0.4, tile * 0.1);
-  ctx.globalAlpha = 1;
-}
-
-function drawCourierLantern(ctx, cx, cy, tile, player, time) {
-  const lx = cx + player.facing.x * tile * 0.42 + tile * 0.18;
-  const ly = cy + player.facing.y * tile * 0.3 + tile * 0.14;
-  const glow = ctx.createRadialGradient(lx, ly, 0, lx, ly, tile * 0.85);
-  glow.addColorStop(0, 'rgba(255, 205, 100, 0.95)');
-  glow.addColorStop(1, 'rgba(255, 160, 40, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(lx, ly, tile * 0.85, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#3d2c10';
-  ctx.fillRect(lx - tile * 0.11, ly - tile * 0.16, tile * 0.22, tile * 0.32);
-  ctx.fillStyle = '#ffd75e';
-  ctx.fillRect(lx - tile * 0.07, ly - tile * 0.1, tile * 0.14, tile * 0.2);
-}
-
-function drawSentry(ctx, x, y, tile, sentry, time) {
-  const cx = x + tile / 2, cy = y + tile / 2;
-  const sway = Math.sin(time * 3 + sentry.index * 2) * tile * 0.03;
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-  ctx.beginPath();
-  ctx.ellipse(cx, cy + tile * 0.38, tile * 0.32, tile * 0.12, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // Tall dark warden with a pointed hood and a brass mask slit.
-  ctx.fillStyle = sentry.state === 'stunned' ? '#3a3f4a' : '#1c1420';
-  ctx.beginPath();
-  ctx.moveTo(cx + sway, cy - tile * 0.58);
-  ctx.quadraticCurveTo(cx + tile * 0.4, cy - tile * 0.18, cx + tile * 0.34, cy + tile * 0.4);
-  ctx.quadraticCurveTo(cx, cy + tile * 0.5, cx - tile * 0.34, cy + tile * 0.4);
-  ctx.quadraticCurveTo(cx - tile * 0.4, cy - tile * 0.18, cx + sway, cy - tile * 0.58);
-  ctx.fill();
-  ctx.strokeStyle = sentry.state === 'chase' ? 'rgba(255, 59, 48, 0.8)' : 'rgba(160, 90, 90, 0.35)';
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-  ctx.fillStyle = '#c9922e';
-  ctx.fillRect(cx - tile * 0.16 + sway, cy - tile * 0.34, tile * 0.32, tile * 0.07);
-  if (sentry.state === 'chase') {
-    ctx.fillStyle = '#ff3b30';
-    ctx.font = `bold ${Math.max(13, tile * 0.62)}px Georgia, serif`;
-    ctx.textAlign = 'center';
-    ctx.fillText('!', cx, cy - tile * 0.68);
-  }
-  if (sentry.state === 'stunned') {
-    ctx.fillStyle = '#e8d9b0';
-    ctx.font = `bold ${Math.max(10, tile * 0.4)}px Georgia, serif`;
-    ctx.textAlign = 'center';
-    ctx.fillText('z z', cx + tile * 0.3, cy - tile * 0.5);
-  }
-}
-
-function drawEyes(ctx, cx, cy, tile, chasing, time) {
-  const spread = tile * 0.14;
-  const r = Math.max(2.2, tile * (chasing ? 0.105 : 0.08));
-  const glow = ctx.createRadialGradient(cx, cy - tile * 0.22, 0, cx, cy - tile * 0.22, tile * 0.55);
-  glow.addColorStop(0, chasing ? 'rgba(255, 59, 48, 0.5)' : 'rgba(255, 59, 48, 0.3)');
-  glow.addColorStop(1, 'rgba(255, 59, 48, 0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(cx, cy - tile * 0.22, tile * 0.55, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ff4438';
-  for (const side of [-1, 1]) {
-    ctx.beginPath();
-    ctx.arc(cx + side * spread, cy - tile * 0.22, r, 0, Math.PI * 2);
+    ctx.ellipse(0, 15, 12, 4.5, 0, 0, Math.PI * 2);
     ctx.fill();
-  }
-}
+    ctx.scale(2 - squash > 1.12 ? 1.12 : 1 / squash, squash);
+    ctx.translate(0, -bob);
+    // Cloak in courier teal with a brass clasp.
+    var cloak = ctx.createLinearGradient(0, -16, 0, 16);
+    cloak.addColorStop(0, '#2e7d68');
+    cloak.addColorStop(1, '#17473a');
+    ctx.fillStyle = cloak;
+    ctx.beginPath();
+    ctx.moveTo(-11, 15);
+    ctx.quadraticCurveTo(-12, -4, -6, -12);
+    ctx.quadraticCurveTo(0, -18, 6, -12);
+    ctx.quadraticCurveTo(12, -4, 11, 15);
+    ctx.quadraticCurveTo(0, 11.5, -11, 15);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,207,122,0.55)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    // Face in shadow under the hood, satchel strap across.
+    ctx.fillStyle = '#0c1f1a';
+    ctx.beginPath();
+    ctx.ellipse(0, -8, 6.6, 7.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f3d9b0';
+    ctx.beginPath();
+    ctx.ellipse(p.faceX * 1.6, -7 + p.faceY * 1.2, 4.4, 5.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#8a5a10';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-8, -2);
+    ctx.lineTo(8, 10);
+    ctx.stroke();
+    ctx.restore();
 
-function drawCompass(ctx, state, pcx, pcy, ecx, ecy, tile) {
-  const angle = Math.atan2(ecy - pcy, ecx - pcx);
-  const len = tile * 2.6;
-  const tipX = pcx + Math.cos(angle) * len;
-  const tipY = pcy + Math.sin(angle) * len;
-  ctx.strokeStyle = '#ffd75e';
-  ctx.fillStyle = '#ffd75e';
-  ctx.lineWidth = Math.max(3, tile * 0.16);
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(pcx + Math.cos(angle) * tile * 0.7, pcy + Math.sin(angle) * tile * 0.7);
-  ctx.lineTo(tipX, tipY);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(tipX + Math.cos(angle) * tile * 0.42, tipY + Math.sin(angle) * tile * 0.42);
-  ctx.lineTo(tipX + Math.cos(angle + 2.5) * tile * 0.34, tipY + Math.sin(angle + 2.5) * tile * 0.34);
-  ctx.lineTo(tipX + Math.cos(angle - 2.5) * tile * 0.34, tipY + Math.sin(angle - 2.5) * tile * 0.34);
-  ctx.closePath();
-  ctx.fill();
-  const dist = Math.abs(state.maze.exit.x - state.player.tile.x)
-    + Math.abs(state.maze.exit.y - state.player.tile.y);
-  ctx.font = `bold ${Math.max(12, tile * 0.55)}px Georgia, serif`;
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffe9a3';
-  ctx.fillText(`EXIT ${dist}`, tipX, tipY - tile * 0.5);
-}
+    // The lantern itself, held toward the facing side, swinging.
+    var swing = Math.sin(now * (moving ? 7 : 2.6)) * 0.16;
+    var lx = sx + p.faceX * 13 + Math.sin(swing) * 4;
+    var ly = sy + 4 + p.faceY * 6 + Math.cos(swing) * 2;
+    ctx.save();
+    ctx.translate(lx, ly);
+    ctx.rotate(swing);
+    var flame = 0.75 + 0.25 * Math.sin(now * 11) * Math.sin(now * 5.3);
+    ctx.fillStyle = 'rgba(255,184,77,' + (0.35 * flame) + ')';
+    ctx.beginPath();
+    ctx.arc(0, 0, 17, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#2a1a02';
+    ctx.fillRect(-5, -8, 10, 3);
+    ctx.fillRect(-5, 6, 10, 3);
+    ctx.fillStyle = '#ffcf7a';
+    ctx.fillRect(-4, -5, 8, 11);
+    ctx.fillStyle = '#fff3cf';
+    ctx.beginPath();
+    ctx.ellipse(0, 1, 2.6, 4 * flame, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#2a1a02';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(-5, -8, 10, 17);
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  function draw(game, ctx, now) {
+    var maze = game.maze, MG = root.LL.MazeGen;
+    var cam = camera(game);
+    function sx(x) { return (x - cam.x) * TILE; }
+    function sy(y) { return (y - cam.y) * TILE; }
+
+    ctx.fillStyle = '#0a1a17';
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+
+    var x0 = Math.max(0, Math.floor(cam.x)), x1 = Math.min(maze.W - 1, Math.ceil(cam.x + VIEW_W / TILE));
+    var y0 = Math.max(0, Math.floor(cam.y)), y1 = Math.min(maze.H - 1, Math.ceil(cam.y + VIEW_H / TILE));
+
+    for (var y = y0; y <= y1; y++) {
+      for (var x = x0; x <= x1; x++) {
+        var t = maze.tiles[y * maze.W + x];
+        if (t === MG.WALL) drawStack(ctx, sx(x), sy(y), x, y);
+        else drawFloor(ctx, sx(x), sy(y), x, y, t === MG.FLOODED, now);
+      }
+    }
+
+    // Entrance rug where the courier came in.
+    ctx.fillStyle = 'rgba(122,59,46,0.65)';
+    ctx.fillRect(sx(maze.start.x) + 5, sy(maze.start.y) + 8, TILE - 10, TILE - 16);
+    ctx.strokeStyle = 'rgba(255,207,122,0.6)';
+    ctx.strokeRect(sx(maze.start.x) + 8.5, sy(maze.start.y) + 11.5, TILE - 17, TILE - 23);
+
+    game.player.marks.forEach(function (i) {
+      drawChalk(ctx, sx(i % maze.W), sy(Math.floor(i / maze.W)));
+    });
+
+    maze.gates.forEach(function (gate) {
+      if (maze.tiles[gate.y * maze.W + gate.x] === MG.GATE) {
+        drawGate(ctx, sx(gate.x), sy(gate.y), now);
+      }
+    });
+
+    drawExit(ctx, sx(maze.exit.x), sy(maze.exit.y), now,
+      Math.min(1, game.lantern.glow / 3 + game.lantern.pulse));
+
+    game.flasksLeft.forEach(function (flask) {
+      drawFlask(ctx, sx(flask.x) + TILE / 2, sy(flask.y) + TILE / 2, now);
+    });
+    game.keysLeft.forEach(function (key) {
+      drawKey(ctx, sx(key.x) + TILE / 2, sy(key.y) + TILE / 2, now);
+    });
+
+    game.sentries.forEach(function (sentry) {
+      drawSentry(ctx, sx(sentry.px - 0.5) + TILE / 2, sy(sentry.py - 0.5) + TILE / 2, sentry, now);
+    });
+
+    drawCourier(ctx, sx(game.player.px - 0.5) + TILE / 2, sy(game.player.py - 0.5) + TILE / 2, game, now);
+
+    // --- Lantern light and fog ---
+    var cx = sx(game.player.px - 0.5) + TILE / 2;
+    var cy = sy(game.player.py - 0.5) + TILE / 2;
+    var radius = root.LL.Lantern.radiusTiles(game.lantern, now) * TILE;
+
+    var warm = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+    warm.addColorStop(0, 'rgba(255,190,90,0.20)');
+    warm.addColorStop(0.55, 'rgba(255,170,70,0.08)');
+    warm.addColorStop(1, 'rgba(255,170,70,0)');
+    ctx.fillStyle = warm;
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+
+    var fog = ctx.createRadialGradient(cx, cy, radius * 0.35, cx, cy, radius * 1.55);
+    fog.addColorStop(0, 'rgba(3,10,9,0)');
+    fog.addColorStop(0.62, 'rgba(3,10,9,0.18)');
+    fog.addColorStop(1, 'rgba(3,10,9,0.44)');
+    ctx.fillStyle = fog;
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+
+    // The exit gate glows through the fog at mission start, and the
+    // compass pulse relights it: a gold beacon wherever it lies.
+    if (game.lantern.glow > 0 || game.lantern.pulse > 0) {
+      var ex = clamp(sx(maze.exit.x) + TILE / 2, 34, VIEW_W - 34);
+      var ey = clamp(sy(maze.exit.y) + TILE / 2, 34, VIEW_H - 34);
+      var strength = Math.min(1, game.lantern.glow / 1.2 + game.lantern.pulse);
+      var beacon = ctx.createRadialGradient(ex, ey, 0, ex, ey, 74);
+      beacon.addColorStop(0, 'rgba(255,207,122,' + (0.34 * strength) + ')');
+      beacon.addColorStop(1, 'rgba(255,207,122,0)');
+      ctx.fillStyle = beacon;
+      ctx.fillRect(ex - 80, ey - 80, 160, 160);
+    }
+
+    // Compass arrow: pay oil, get pointed at the gate, with distance.
+    if (game.lantern.pulse > 0 && game.status === 'playing') {
+      var gx = sx(maze.exit.x) + TILE / 2, gy = sy(maze.exit.y) + TILE / 2;
+      var ang = Math.atan2(gy - cy, gx - cx);
+      var ax = cx + Math.cos(ang) * 58, ay = cy + Math.sin(ang) * 58;
+      ctx.save();
+      ctx.translate(ax, ay);
+      ctx.rotate(ang);
+      ctx.fillStyle = '#ffcf7a';
+      ctx.strokeStyle = '#2a1a02';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(16, 0); ctx.lineTo(-8, -9); ctx.lineTo(-3, 0); ctx.lineTo(-8, 9);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      ctx.restore();
+      var label = 'EXIT ' + game.exitDist;
+      ctx.font = '800 15px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'center';
+      var lw = ctx.measureText(label).width + 18;
+      var lx2 = clamp(ax - Math.sin(ang) * 34, lw / 2 + 4, VIEW_W - lw / 2 - 4);
+      var ly2 = clamp(ay + Math.cos(ang) * 34, 22, VIEW_H - 8);
+      ctx.fillStyle = 'rgba(6,20,17,0.88)';
+      ctx.beginPath();
+      ctx.roundRect(lx2 - lw / 2, ly2 - 17, lw, 24, 8);
+      ctx.fill();
+      ctx.strokeStyle = '#c9973f';
+      ctx.stroke();
+      ctx.fillStyle = '#ffe9bb';
+      ctx.fillText(label, lx2, ly2);
+    }
+
+    // Low-oil warning: the edges of vision close in red.
+    if (root.LL.Lantern.isLow(game.lantern) && game.status === 'playing') {
+      var warn = ctx.createRadialGradient(cx, cy, radius * 0.7, cx, cy, VIEW_W * 0.62);
+      warn.addColorStop(0, 'rgba(160,30,20,0)');
+      warn.addColorStop(1, 'rgba(160,30,20,' + (0.16 + 0.1 * Math.sin(now * 4)) + ')');
+      ctx.fillStyle = warn;
+      ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    }
+
+    // Floating event text: +28% OIL, -25% OIL, KEY, and friends.
+    game.floaters.forEach(function (f) {
+      var fx = sx(f.x - 0.5) + TILE / 2;
+      var fy = sy(f.y - 0.5) + TILE / 2 - 26 - (1.4 - f.t) * 26;
+      ctx.globalAlpha = Math.min(1, f.t / 0.5);
+      ctx.font = '800 17px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = 'rgba(6,20,17,0.9)';
+      ctx.lineWidth = 4;
+      ctx.strokeText(f.text, fx, fy);
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, fx, fy);
+      ctx.globalAlpha = 1;
+    });
+  }
+
+  root.LL = root.LL || {};
+  root.LL.Render = {
+    draw: draw,
+    camera: camera,
+    TILE: TILE,
+    VIEW_W: VIEW_W,
+    VIEW_H: VIEW_H,
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

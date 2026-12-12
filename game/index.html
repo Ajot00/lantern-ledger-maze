@@ -1,4 +1,4 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -8,90 +8,162 @@
 </head>
 <body>
 <div id="app">
+
+  <!-- Top HUD: title, mission, and the counted run -->
   <header id="hud">
-    <div id="title-block">
-      <h1>LANTERN LEDGER</h1>
-      <p id="mission-line">MISSION 1/8 · First Light</p>
+    <div id="brand">
+      <div id="brand-name">LANTERN LEDGER</div>
+      <div id="brand-sub">night courier of the flooded archive</div>
     </div>
-    <div class="hud-stat"><span class="hud-label">TIME</span><span class="hud-value" id="hud-time">0:00</span></div>
-    <div class="hud-stat"><span class="hud-label">STEPS</span><span class="hud-value" id="hud-steps">0</span></div>
-    <div class="hud-stat" id="oil-stat">
-      <span class="hud-label">OIL</span>
+    <div class="hud-cell" id="cell-mission">
+      <span class="hud-label">MISSION</span>
+      <span class="hud-value" id="hud-mission">1/8</span>
+      <span class="hud-note" id="hud-mission-name">First Light</span>
+    </div>
+    <div class="hud-cell">
+      <span class="hud-label">TIME</span>
+      <span class="hud-value" id="hud-time">0:00</span>
+      <span class="hud-note" id="hud-par-time">par 0:00</span>
+    </div>
+    <div class="hud-cell">
+      <span class="hud-label">STEPS</span>
+      <span class="hud-value" id="hud-steps">0</span>
+      <span class="hud-note" id="hud-par-steps">par 0</span>
+    </div>
+    <div class="hud-cell" id="cell-oil">
+      <span class="hud-label">LANTERN OIL</span>
       <span class="hud-value" id="hud-oil">100%</span>
       <span id="oil-bar"><span id="oil-fill"></span></span>
     </div>
-    <div class="hud-stat"><span class="hud-label">KEYS</span><span class="hud-value" id="hud-keys">0</span></div>
-    <div class="hud-stat"><span class="hud-label">MAP</span><span class="hud-value" id="hud-map">0%</span></div>
-    <div class="hud-stat"><span class="hud-label">STARS</span><span class="hud-value" id="hud-stars">0/24</span></div>
+    <div class="hud-cell">
+      <span class="hud-label">KEYS</span>
+      <span class="hud-value" id="hud-keys">0</span>
+      <span class="hud-note" id="hud-chalk">chalk 6</span>
+    </div>
+    <div class="hud-cell">
+      <span class="hud-label">MAP INKED</span>
+      <span class="hud-value" id="hud-map">0%</span>
+      <span class="hud-note">fills as you walk</span>
+    </div>
+    <div class="hud-cell">
+      <span class="hud-label">STARS</span>
+      <span class="hud-value" id="hud-stars">0/24</span>
+      <span class="hud-note">8 vaults</span>
+    </div>
   </header>
 
   <main id="stage">
+    <!-- The maze itself -->
     <section id="board-wrap">
       <canvas id="board" width="880" height="572"></canvas>
+
       <div id="banner" class="hidden">
-        <p id="banner-kicker">MISSION 1 OF 8</p>
-        <h2 id="banner-title">First Light</h2>
-        <p id="banner-twist"></p>
+        <div id="banner-kicker">MISSION 1 OF 8</div>
+        <div id="banner-title">First Light</div>
+        <div id="banner-twist">Reach the golden exit gate before the oil dies.</div>
       </div>
+
       <div id="toast" class="hidden"></div>
-      <div id="overlay" class="hidden">
-        <div id="overlay-card">
-          <p id="overlay-kicker">VAULT CLEARED</p>
-          <h2 id="overlay-title">The gate closes behind you</h2>
-          <p id="overlay-stars"></p>
-          <table id="overlay-table"></table>
-          <div id="overlay-buttons">
-            <button id="btn-next" type="button">Next mission</button>
-            <button id="btn-replay" type="button">Replay</button>
-          </div>
-        </div>
-      </div>
+
+      <!-- Big parchment map (M) -->
       <div id="bigmap" class="hidden">
-        <canvas id="bigmap-canvas" width="780" height="540"></canvas>
-        <p id="bigmap-caption">Parchment map — explored corridors ink themselves. Press M to close.</p>
+        <div id="bigmap-head">
+          <span>THE LEDGER MAP</span>
+          <span id="bigmap-pct">0% inked</span>
+        </div>
+        <canvas id="bigmap-canvas" width="820" height="452"></canvas>
+        <div id="bigmap-foot">Explored corridors ink themselves in. Blank parchment is still unknown. Press M to fold the map away.</div>
+      </div>
+
+      <!-- Finish screen -->
+      <div id="finish" class="hidden">
+        <div id="finish-kicker">VAULT CLEARED</div>
+        <div id="finish-title">Mission 1 — First Light</div>
+        <div id="finish-stars">★★★</div>
+        <table id="finish-table">
+          <tr><td>Time</td><td id="fin-time">0:00</td><td id="fin-time-par">par 0:00</td></tr>
+          <tr><td>Steps</td><td id="fin-steps">0</td><td id="fin-steps-par">par 0</td></tr>
+          <tr><td>Oil left</td><td id="fin-oil">0%</td><td id="fin-map">map 0%</td></tr>
+        </table>
+        <button id="finish-next" type="button">NEXT VAULT&nbsp;&nbsp;⏎</button>
+        <div id="finish-hint">Enter for the next vault · R to run this one again</div>
+      </div>
+
+      <!-- Oil-out screen -->
+      <div id="dark" class="hidden">
+        <div id="dark-kicker">THE LANTERN DIED</div>
+        <div id="dark-title">Darkness takes the vault</div>
+        <p id="dark-body">Every wrong turn costs light. Grab oil flasks, chalk your junctions,
+        and pulse the compass only when you are truly lost.</p>
+        <button id="dark-retry" type="button">RELIGHT&nbsp;&nbsp;R</button>
+      </div>
+
+      <div id="paused" class="hidden">
+        <div id="paused-title">PAUSED</div>
+        <div id="paused-hint">The oil holds its breath. Press P to walk on.</div>
       </div>
     </section>
 
-    <aside id="side">
-      <div id="minimap-card">
-        <p class="side-label">PARCHMENT MAP · fills as you explore</p>
+    <!-- Right panel: parchment minimap, objective, legend, controls -->
+    <aside id="panel">
+      <div id="minimap-box">
+        <div id="minimap-head">
+          <span>LEDGER MAP</span>
+          <span id="minimap-pct">0%</span>
+        </div>
         <canvas id="minimap" width="292" height="168"></canvas>
       </div>
-      <div id="objective-card">
-        <p class="side-label">OBJECTIVE</p>
-        <p id="objective">Reach the gold EXIT gate before the oil runs out.</p>
-        <p id="twist"></p>
+
+      <div id="objective-box">
+        <div class="panel-title">TONIGHT'S ERRAND</div>
+        <p id="objective">Carry the lantern to the golden exit gate.</p>
       </div>
-      <div id="legend-card">
-        <p class="side-label">LEDGER KEY</p>
+
+      <div id="legend-box">
+        <div class="panel-title">READING THE VAULT</div>
         <ul id="legend">
-          <li><span class="dot dot-courier"></span>Courier + lantern</li>
-          <li><span class="dot dot-sentry"></span>Sentry: −25% oil</li>
-          <li><span class="dot dot-exit"></span>Gold exit gate</li>
-          <li><span class="dot dot-key"></span>Brass key / gate</li>
-          <li><span class="dot dot-flask"></span>Oil flask +28%</li>
-          <li><span class="dot dot-chalk"></span>Chalk mark</li>
+          <li><span class="sw sw-exit"></span>Golden exit gate</li>
+          <li><span class="sw sw-key"></span>Brass key</li>
+          <li><span class="sw sw-gate"></span>Locked gate</li>
+          <li><span class="sw sw-flask"></span>Oil flask +28%</li>
+          <li><span class="sw sw-sentry"></span>Sentry — catch costs 25% oil</li>
+          <li><span class="sw sw-chalk"></span>Chalk mark</li>
+          <li><span class="sw sw-flood"></span>Flooded floor — slow</li>
+          <li><span class="sw sw-you"></span>You, the courier</li>
         </ul>
       </div>
-      <div id="controls-card">
-        <p class="side-label">CONTROLS</p>
-        <p class="controls">
-          <b>WASD / arrows</b> move<br>
-          <b>Space</b> compass pulse (4% oil)<br>
-          <b>Click</b> walk explored corridors<br>
-          <b>Shift+click</b> chalk mark (<span id="chalk-left">4</span> left)<br>
-          <b>M</b> big map · <b>R</b> restart · <b>P</b> pause
-        </p>
+
+      <div id="controls-box">
+        <div class="panel-title">HANDS</div>
+        <ul id="controls">
+          <li><b>WASD / arrows</b> walk the stacks</li>
+          <li><b>Space</b> compass pulse (−4% oil)</li>
+          <li><b>Shift + click</b> chalk a junction</li>
+          <li><b>Click</b> walk an inked route</li>
+          <li><b>M</b> big map · <b>R</b> restart · <b>P</b> pause</li>
+        </ul>
       </div>
     </aside>
   </main>
 
-  <nav id="mission-strip" aria-label="Missions"></nav>
+  <!-- Mission strip: all 8 vaults, numbered, with earned stars -->
+  <nav id="missions" aria-label="Missions"></nav>
+
   <footer id="foot">
-    Carry the last lit lantern through 8 numbered vault-mazes of the flooded
-    archive. Wrong turns cost light. The map remembers where you have been.
+    <span>Oil is your timer: the light shrinks as it drains, so a wrong turn literally costs light.</span>
+    <span id="foot-right">8 vaults · 24 stars · one lantern</span>
   </footer>
 </div>
-<script type="module" src="js/main.js"></script>
+
+<script src="js/missions.js"></script>
+<script src="js/maze-gen.js"></script>
+<script src="js/save.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/lantern.js"></script>
+<script src="js/player.js"></script>
+<script src="js/sentries.js"></script>
+<script src="js/minimap.js"></script>
+<script src="js/render.js"></script>
+<script src="js/main.js"></script>
 </body>
 </html>

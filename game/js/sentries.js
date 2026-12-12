@@ -1,126 +1,148 @@
-// sentries.js — the archive wardens. They patrol the stacks at a walk,
-// and when the courier's lantern comes within their chase radius they
-// hunt along the corridors. A catch snuffs 25% of the oil and knocks
-// the courier back; the sentry then stands stunned, eyes dim, while
-// you slip away. The red ring on the floor is the chase radius itself,
-// so the threat reads in a still frame.
+// sentries.js — the archive's red-eyed patrols.
+//
+// Sentries walk the stacks on patrol routes. Step within five tiles
+// and the eyes flare: the chase ring on the floor turns red and the
+// sentry runs the corridors after you, pathfinding around corners
+// (locked gates bar them too — they have no keys). A catch snuffs
+// 25% of your oil and knocks you back; then the sentry pauses,
+// satisfied, giving you a breath to run. Break away past eight tiles
+// and it forgets you, returning to its rounds.
 
-import { TILE, tileAt, bfsPath } from './maze-gen.js';
+(function (root) {
+  'use strict';
 
-export const CHASE_RADIUS = 5; // tiles, Manhattan
-const PATROL_SPEED = 2.3;
-const CHASE_SPEED = 3.5;
+  var CHASE_RANGE = 5.2;     // tiles: eyes flare inside this
+  var FORGET_RANGE = 8.5;    // tiles: chase cools beyond this
+  var PATROL_SPEED = 1.7;    // tiles per second
+  var CHASE_SPEED = 3.0;     // tiles per second — slower than a sprint
+  var CATCH_DIST = 0.5;      // tiles between centres
 
-export class Sentry {
-  constructor(spawn, index) {
-    this.tile = { ...spawn };
-    this.pos = { x: spawn.x, y: spawn.y };
-    this.from = { ...spawn };
-    this.to = null;
-    this.progress = 0;
-    this.index = index;
-    this.state = 'patrol'; // patrol | chase | stunned
-    this.stunFor = 0;
-    this.lastDir = { x: 0, y: 1 };
-    this.wanderTarget = null;
-    this.repathIn = 0;
+  function create(maze) {
+    return maze.sentrySpawns.map(function (spawn, i) {
+      return {
+        x: spawn.x, y: spawn.y,
+        px: spawn.x + 0.5, py: spawn.y + 0.5,
+        homeX: spawn.x, homeY: spawn.y,
+        state: 'patrol',
+        path: [],
+        repath: i * 0.17,     // stagger the thinking
+        pause: 0,             // satisfied pause after a catch
+        seed: 977 + i * 131,
+      };
+    });
   }
 
-  get x() { return this.pos.x; }
-  get y() { return this.pos.y; }
-
-  distanceTo(player) {
-    return Math.abs(player.x - this.x) + Math.abs(player.y - this.y);
+  function gateBlocked(maze) {
+    var blocked = new Set();
+    maze.tiles.forEach(function (t, i) {
+      if (t === root.LL.MazeGen.GATE) blocked.add(i);
+    });
+    return blocked;
   }
 
-  update(dt, maze, player, rand) {
-    if (this.stunFor > 0) {
-      this.stunFor -= dt;
-      this.state = 'stunned';
-      this.pos = { ...this.tile };
-      this.to = null;
-      return;
-    }
-    const dist = this.distanceTo(player);
-    const wasChasing = this.state === 'chase';
-    this.state = dist <= CHASE_RADIUS ? 'chase' : 'patrol';
-    if (this.state === 'chase' && !wasChasing) this.repathIn = 0;
+  function routeTo(game, sentry, tx, ty) {
+    var maze = game.maze;
+    var path = root.LL.MazeGen.route(
+      maze.W, maze.H, maze.tiles,
+      { x: Math.floor(sentry.px), y: Math.floor(sentry.py) },
+      { x: tx, y: ty },
+      gateBlocked(maze)
+    );
+    sentry.path = path ? path.slice(1) : [];
+  }
 
-    if (!this.to) {
-      const next = this.pickNextTile(maze, player, rand);
-      if (next) {
-        this.from = { ...this.tile };
-        this.to = next;
-        this.progress = 0;
-        this.lastDir = { x: next.x - this.tile.x, y: next.y - this.tile.y };
+  // Patrol target: a floor tile a good walk from home, chosen with a
+  // per-sentry deterministic wobble so patrols feel alive, not random.
+  function patrolTarget(game, sentry) {
+    var maze = game.maze;
+    sentry.seed = (sentry.seed * 1103515245 + 12345) % 2147483648;
+    var floors = [];
+    for (var y = 1; y < maze.H - 1; y++) {
+      for (var x = 1; x < maze.W - 1; x++) {
+        var t = maze.tiles[y * maze.W + x];
+        if (t === root.LL.MazeGen.WALL || t === root.LL.MazeGen.GATE) continue;
+        var d = Math.abs(x - sentry.homeX) + Math.abs(y - sentry.homeY);
+        if (d >= 4 && d <= 13) floors.push({ x: x, y: y });
       }
     }
-    if (!this.to) return;
-    const speed = this.state === 'chase' ? CHASE_SPEED : PATROL_SPEED;
-    this.progress += speed * dt;
-    if (this.progress >= 1) {
-      this.tile = { ...this.to };
-      this.pos = { ...this.tile };
-      this.to = null;
-      this.progress = 0;
-    } else {
-      this.pos = {
-        x: this.from.x + (this.to.x - this.from.x) * this.progress,
-        y: this.from.y + (this.to.y - this.from.y) * this.progress,
-      };
-    }
+    if (!floors.length) return { x: sentry.homeX, y: sentry.homeY };
+    return floors[sentry.seed % floors.length];
   }
 
-  pickNextTile(maze, player, rand) {
-    if (this.state === 'chase') {
-      // Hunt along real corridors. Locked gates bar sentries too, so a
-      // gate you have not opened yet is also a wall that protects you.
-      const path = bfsPath(maze, this.tile, player.tile, false);
-      if (path && path.length > 1) return path[1];
-    }
-    // Patrol: head for a wandering post, replanned every few seconds,
-    // otherwise drift without doubling back unless the stack ends.
-    this.repathIn -= 1;
-    if (!this.wanderTarget || this.repathIn <= 0
-      || (this.wanderTarget.x === this.tile.x && this.wanderTarget.y === this.tile.y)) {
-      this.wanderTarget = randomFloorTile(maze, rand, this.tile);
-      this.repathIn = 14;
-    }
-    if (this.wanderTarget) {
-      const path = bfsPath(maze, this.tile, this.wanderTarget, false);
-      if (path && path.length > 1) return path[1];
-    }
-    const options = [[1, 0], [-1, 0], [0, 1], [0, -1]]
-      .map(([dx, dy]) => ({ x: this.tile.x + dx, y: this.tile.y + dy, dx, dy }))
-      .filter((n) => {
-        const t = tileAt(maze, n.x, n.y);
-        return t !== TILE.WALL && t !== TILE.GATE;
-      });
-    if (!options.length) return null;
-    const forward = options.filter(
-      (n) => !(n.dx === -this.lastDir.x && n.dy === -this.lastDir.y),
-    );
-    const pool = forward.length ? forward : options;
-    const pick = pool[Math.floor(rand() * pool.length)];
-    return { x: pick.x, y: pick.y };
+  function distToPlayer(game, sentry) {
+    var dx = sentry.px - game.player.px;
+    var dy = sentry.py - game.player.py;
+    return Math.sqrt(dx * dx + dy * dy);
   }
 
-  stun(seconds) {
-    this.stunFor = seconds;
-    this.state = 'stunned';
-    this.to = null;
-    this.pos = { ...this.tile };
-  }
-}
+  function update(game, dt) {
+    game.sentries.forEach(function (sentry) {
+      if (sentry.pause > 0) {
+        sentry.pause = Math.max(0, sentry.pause - dt);
+        return;
+      }
 
-function randomFloorTile(maze, rand, near) {
-  for (let tries = 0; tries < 40; tries++) {
-    const x = 1 + Math.floor(rand() * (maze.W - 2));
-    const y = 1 + Math.floor(rand() * (maze.H - 2));
-    const t = tileAt(maze, x, y);
-    if (t === TILE.WALL || t === TILE.GATE) continue;
-    const d = Math.abs(x - near.x) + Math.abs(y - near.y);
-    if (d >= 6 && d <= 22) return { x, y };
+      var dist = distToPlayer(game, sentry);
+      if (sentry.state === 'patrol' && dist <= CHASE_RANGE && game.status === 'playing') {
+        sentry.state = 'chase';
+        sentry.repath = 0;
+        game.events.push({ type: 'chase-start', x: sentry.x, y: sentry.y });
+      } else if (sentry.state === 'chase' && dist > FORGET_RANGE) {
+        sentry.state = 'patrol';
+        sentry.path = [];
+        sentry.repath = 0;
+      }
+
+      sentry.repath -= dt;
+      if (sentry.state === 'chase') {
+        if (sentry.repath <= 0) {
+          routeTo(game, sentry, game.player.x, game.player.y);
+          sentry.repath = 0.35;
+        }
+      } else if (!sentry.path.length && sentry.repath <= 0) {
+        var target = patrolTarget(game, sentry);
+        routeTo(game, sentry, target.x, target.y);
+        sentry.repath = 0.6;
+      }
+
+      // Walk the path tile-centre to tile-centre.
+      var speed = sentry.state === 'chase' ? CHASE_SPEED : PATROL_SPEED;
+      var budget = speed * dt;
+      while (budget > 0 && sentry.path.length) {
+        var next = sentry.path[0];
+        var tx = next.x + 0.5, ty = next.y + 0.5;
+        var dx = tx - sentry.px, dy = ty - sentry.py;
+        var d = Math.sqrt(dx * dx + dy * dy);
+        if (d <= budget) {
+          sentry.px = tx; sentry.py = ty;
+          sentry.x = next.x; sentry.y = next.y;
+          sentry.path.shift();
+          budget -= d;
+        } else {
+          sentry.px += (dx / d) * budget;
+          sentry.py += (dy / d) * budget;
+          budget = 0;
+        }
+      }
+      sentry.x = Math.floor(sentry.px);
+      sentry.y = Math.floor(sentry.py);
+
+      // The catch: one hiss, a quarter of the lantern, a shove.
+      if (game.status === 'playing' &&
+          game.player.invuln <= 0 &&
+          distToPlayer(game, sentry) <= CATCH_DIST) {
+        sentry.state = 'patrol';
+        sentry.path = [];
+        sentry.pause = 1.8;
+        game.events.push({ type: 'catch', x: sentry.px, y: sentry.py });
+      }
+    });
   }
-  return null;
-}
+
+  root.LL = root.LL || {};
+  root.LL.Sentries = {
+    create: create,
+    update: update,
+    CHASE_RANGE: CHASE_RANGE,
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
